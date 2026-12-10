@@ -1,5 +1,5 @@
 use omnicopy_core::engine::EngineEvent;
-use omnicopy_core::model::{HashAlgorithm, Preferences};
+use omnicopy_core::model::{ConflictPolicy, HashAlgorithm, Preferences};
 use omnicopy_gui::app::AppState;
 
 #[test]
@@ -10,6 +10,7 @@ fn preferences_event_replaces_draft_and_saved() {
         threads: 8,
         algorithm: HashAlgorithm::Blake3,
         history_days: 1,
+        collision_policy: ConflictPolicy::Skip,
     };
     state.apply_event(EngineEvent::PreferencesChanged {
         preferences: prefs.clone(),
@@ -25,6 +26,7 @@ fn copy_options_follow_the_preferences() {
         threads: 2,
         algorithm: HashAlgorithm::Md5,
         history_days: 0,
+        collision_policy: ConflictPolicy::Skip,
     };
     let options = prefs.copy_options();
     assert!(!options.verify_after_copy);

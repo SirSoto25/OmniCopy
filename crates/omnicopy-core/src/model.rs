@@ -200,6 +200,41 @@ pub enum PathMode {
     AppendSourcePath,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ConflictPolicy {
+    #[default]
+    Ask,
+    Overwrite,
+    Skip,
+    KeepBoth,
+    OverwriteOlder,
+    OverwriteSmaller,
+    OverwriteDifferentSize,
+    RenameIncoming,
+    RenameTarget,
+    RenameTargetOlder,
+    RenameTargetDifferentTime,
+}
+
+impl ConflictPolicy {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Ask => "ask",
+            Self::Overwrite => "overwrite",
+            Self::Skip => "skip",
+            Self::KeepBoth => "keep_both",
+            Self::OverwriteOlder => "overwrite_older",
+            Self::OverwriteSmaller => "overwrite_smaller",
+            Self::OverwriteDifferentSize => "overwrite_different_size",
+            Self::RenameIncoming => "rename_incoming",
+            Self::RenameTarget => "rename_target",
+            Self::RenameTargetOlder => "rename_target_older",
+            Self::RenameTargetDifferentTime => "rename_target_different_time",
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CopyOptions {
     pub chunk_bytes: usize,
@@ -208,6 +243,7 @@ pub struct CopyOptions {
     pub verify_after_copy: bool,
     pub algorithm: HashAlgorithm,
     pub overwrite: bool,
+    pub collision_policy: ConflictPolicy,
 }
 
 impl Default for CopyOptions {
@@ -219,6 +255,7 @@ impl Default for CopyOptions {
             verify_after_copy: true,
             algorithm: HashAlgorithm::Sha256,
             overwrite: true,
+            collision_policy: ConflictPolicy::Overwrite,
         }
     }
 }
@@ -257,6 +294,7 @@ pub struct Preferences {
     pub threads: usize,
     pub algorithm: HashAlgorithm,
     pub history_days: u32,
+    pub collision_policy: ConflictPolicy,
 }
 
 impl Default for Preferences {
@@ -266,6 +304,7 @@ impl Default for Preferences {
             threads: 4,
             algorithm: HashAlgorithm::Sha256,
             history_days: 7,
+            collision_policy: ConflictPolicy::Ask,
         }
     }
 }
@@ -276,6 +315,7 @@ impl Preferences {
             verify_after_copy: self.verify_after_copy,
             threads: self.threads,
             algorithm: self.algorithm,
+            collision_policy: self.collision_policy,
             ..CopyOptions::default()
         }
     }

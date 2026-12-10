@@ -1,4 +1,5 @@
 pub mod cancel;
+pub mod conflict;
 pub mod copy;
 pub mod engine;
 pub mod error;

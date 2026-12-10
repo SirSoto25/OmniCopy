@@ -27,6 +27,7 @@ fn preferences_default_and_round_trip() {
         threads: 8,
         algorithm: HashAlgorithm::Blake3,
         history_days: 0,
+        collision_policy: ConflictPolicy::Skip,
     };
     store.set_preferences(&custom).unwrap();
     assert_eq!(store.preferences().unwrap(), custom);
@@ -122,6 +123,7 @@ fn history_survives_reopen() {
         threads: 2,
         algorithm: HashAlgorithm::Md5,
         history_days: 1,
+        collision_policy: ConflictPolicy::Skip,
     };
     {
         let mut store = Store::open(&path).unwrap();
