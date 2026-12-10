@@ -12,7 +12,6 @@ thiserror = "2"
 rusqlite = { version = "0.43", features = ["bundled"] }
 crossbeam-channel = "0.5"
 walkdir = "3.1"
-filetime = "0.2"
 fs2 = "0.4"
 crc32fast = "1"
 md-5 = "0.10"
