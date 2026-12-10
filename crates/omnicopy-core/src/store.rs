@@ -555,6 +555,23 @@ impl Store {
         Ok(())
     }
 
+    pub fn retry_failed(&mut self, task_id: TaskId) -> Result<usize, StoreError> {
+        let tx = self.conn.transaction()?;
+        let changed = tx.execute(
+            "update file_entries set status = 'pending', error_message = null, attempts = 0
+             where task_id = ?1 and status in ('error','mismatch','skipped')",
+            [task_id],
+        )?;
+        tx.execute(
+            "update file_target_states set status = 'pending', target_hash = null, error_message = null
+             where status in ('error','mismatch','skipped')
+               and entry_id in (select id from file_entries where task_id = ?1)",
+            [task_id],
+        )?;
+        tx.commit()?;
+        Ok(changed)
+    }
+
     pub fn set_task_options(
         &mut self,
         id: TaskId,

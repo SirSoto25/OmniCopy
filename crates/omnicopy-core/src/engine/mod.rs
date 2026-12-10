@@ -53,6 +53,7 @@ enum Command {
         policy: ConflictPolicy,
         apply_to_all: bool,
     },
+    RetryFailed(TaskId),
     Pause(TaskId),
     Resume(TaskId),
     Stop(TaskId),
@@ -158,6 +159,12 @@ impl EngineHandle {
                 policy,
                 apply_to_all,
             })
+            .map_err(|_| EngineError::Stopped)
+    }
+
+    pub fn retry_failed(&self, id: TaskId) -> Result<(), EngineError> {
+        self.commands
+            .send(Command::RetryFailed(id))
             .map_err(|_| EngineError::Stopped)
     }
 
@@ -368,6 +375,7 @@ impl Engine {
                 policy,
                 apply_to_all,
             } => self.resolve_conflict(task_id, entry_id, policy, apply_to_all),
+            Command::RetryFailed(id) => self.retry_failed(id),
             Command::Recover => self.recover(),
             Command::Pause(id) => self.pause_task(id),
             Command::Resume(id) => self.resume_task(id),
@@ -433,6 +441,15 @@ impl Engine {
             || self.scanning.is_some()
             || self.store.has_paused_tasks().unwrap_or(false)
         {
+            return;
+        }
+        let has_entries = self
+            .store
+            .entries(task_id)
+            .map(|entries| !entries.is_empty())
+            .unwrap_or(false);
+        if has_entries {
+            self.start_runner(task_id);
             return;
         }
         let task = match self.store.task(task_id) {
@@ -657,6 +674,39 @@ impl Engine {
             policy
         };
         let _ = reply.send(effective);
+    }
+
+    fn retry_failed(&mut self, task_id: TaskId) {
+        let Ok(task) = self.store.task(task_id) else {
+            return;
+        };
+        if !task.state.is_terminal() {
+            return;
+        }
+        let changed = self.store.retry_failed(task_id).unwrap_or(0);
+        if changed == 0 {
+            return;
+        }
+        let _ = self.store.set_task_state(task_id, TaskState::Queued);
+        let _ = self.store.set_task_error(task_id, None);
+        let targets = self.store.targets(task_id).unwrap_or_default();
+        self.tasks.insert(
+            task_id,
+            TaskControl {
+                control: CopyControl::default(),
+                targets,
+                start_requested: false,
+                skip_target: Arc::new(AtomicI64::new(-1)),
+                current_entry: Arc::new(AtomicI64::new(-1)),
+                conflict_policy: Arc::new(Mutex::new(task.options.collision_policy)),
+            },
+        );
+        self.emit(EngineEvent::TaskStateChanged {
+            task_id,
+            state: TaskState::Queued,
+        });
+        self.emit_task_list();
+        self.start_next();
     }
 
     fn cancel_task(&mut self, task_id: TaskId) {
