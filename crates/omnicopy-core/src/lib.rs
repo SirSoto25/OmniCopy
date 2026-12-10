@@ -8,5 +8,6 @@ pub mod model;
 pub mod paths;
 pub mod pause;
 pub mod platform;
+pub mod report;
 pub mod scan;
 pub mod store;

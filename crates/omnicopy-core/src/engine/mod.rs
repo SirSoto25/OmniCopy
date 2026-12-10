@@ -5,11 +5,13 @@ use crate::model::{
     ConflictPolicy, EntryId, EntryKind, EntryStatus, NewTask, Preferences, TaskId, TaskState,
 };
 use crate::platform::PlatformOps;
+use crate::report::{ReportFormat, write_report};
 use crate::scan::{ScanError, Scanned, scan_task};
 use crate::store::{Store, StoreError, StoredEntry, TargetRecord, TaskRecord};
 use crossbeam_channel::{Receiver, Sender, bounded, select, unbounded};
 use std::collections::HashMap;
 use std::fs;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicU64, Ordering};
@@ -54,6 +56,12 @@ enum Command {
         apply_to_all: bool,
     },
     RetryFailed(TaskId),
+    ExportReport {
+        task_id: TaskId,
+        path: PathBuf,
+        format: ReportFormat,
+        only_failed: bool,
+    },
     Pause(TaskId),
     Resume(TaskId),
     Stop(TaskId),
@@ -165,6 +173,23 @@ impl EngineHandle {
     pub fn retry_failed(&self, id: TaskId) -> Result<(), EngineError> {
         self.commands
             .send(Command::RetryFailed(id))
+            .map_err(|_| EngineError::Stopped)
+    }
+
+    pub fn export_report(
+        &self,
+        task_id: TaskId,
+        path: PathBuf,
+        format: ReportFormat,
+        only_failed: bool,
+    ) -> Result<(), EngineError> {
+        self.commands
+            .send(Command::ExportReport {
+                task_id,
+                path,
+                format,
+                only_failed,
+            })
             .map_err(|_| EngineError::Stopped)
     }
 
@@ -376,6 +401,12 @@ impl Engine {
                 apply_to_all,
             } => self.resolve_conflict(task_id, entry_id, policy, apply_to_all),
             Command::RetryFailed(id) => self.retry_failed(id),
+            Command::ExportReport {
+                task_id,
+                path,
+                format,
+                only_failed,
+            } => self.export_report(task_id, path, format, only_failed),
             Command::Recover => self.recover(),
             Command::Pause(id) => self.pause_task(id),
             Command::Resume(id) => self.resume_task(id),
@@ -707,6 +738,29 @@ impl Engine {
         });
         self.emit_task_list();
         self.start_next();
+    }
+
+    fn export_report(
+        &mut self,
+        task_id: TaskId,
+        path: PathBuf,
+        format: ReportFormat,
+        only_failed: bool,
+    ) {
+        let Ok(task) = self.store.task(task_id) else {
+            return;
+        };
+        let entries = self.store.entries(task_id).unwrap_or_default();
+        match write_report(&path, &task, &entries, format, only_failed) {
+            Ok(()) => self.emit(EngineEvent::LogLine {
+                task_id,
+                line: format!("report written to {}", path.display()),
+            }),
+            Err(error) => self.emit(EngineEvent::LogLine {
+                task_id,
+                line: format!("could not write report: {error}"),
+            }),
+        }
     }
 
     fn cancel_task(&mut self, task_id: TaskId) {
