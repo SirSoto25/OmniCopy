@@ -1,8 +1,10 @@
 use crate::model::*;
 use fs2::FileExt;
 use rusqlite::{Connection, OptionalExtension, params};
+use std::collections::HashSet;
 use std::fs::{File, OpenOptions};
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 #[derive(Debug, thiserror::Error)]
@@ -22,6 +24,7 @@ pub enum StoreError {
 pub struct Store {
     conn: Connection,
     _lock: Option<File>,
+    _key: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -141,10 +144,23 @@ impl Store {
             }
             Err(error) => return Err(StoreError::Io(error)),
         }
+        let key = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+        let key = if cfg!(windows) {
+            PathBuf::from(key.to_string_lossy().to_lowercase())
+        } else {
+            key
+        };
+        {
+            let mut locked = locked_paths().lock().unwrap();
+            if !locked.insert(key.clone()) {
+                return Err(StoreError::Locked);
+            }
+        }
         let conn = Connection::open(path)?;
         let store = Self {
             conn,
             _lock: Some(lock),
+            _key: Some(key),
         };
         store.configure()?;
         store.migrate()?;
@@ -153,7 +169,11 @@ impl Store {
 
     pub fn open_in_memory() -> Result<Self, StoreError> {
         let conn = Connection::open_in_memory()?;
-        let store = Self { conn, _lock: None };
+        let store = Self {
+            conn,
+            _lock: None,
+            _key: None,
+        };
         store.configure()?;
         store.migrate()?;
         Ok(store)
@@ -608,6 +628,21 @@ impl Store {
 
 fn path_to_string(path: &Path) -> String {
     path.to_string_lossy().into_owned()
+}
+
+fn locked_paths() -> &'static Mutex<HashSet<PathBuf>> {
+    static LOCKED: OnceLock<Mutex<HashSet<PathBuf>>> = OnceLock::new();
+    LOCKED.get_or_init(|| Mutex::new(HashSet::new()))
+}
+
+impl Drop for Store {
+    fn drop(&mut self) {
+        if let Some(key) = &self._key
+            && let Ok(mut locked) = locked_paths().lock()
+        {
+            locked.remove(key);
+        }
+    }
 }
 
 fn now_ms() -> i64 {
