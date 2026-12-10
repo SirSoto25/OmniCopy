@@ -433,6 +433,14 @@ impl Store {
         Ok(())
     }
 
+    pub fn set_task_kind(&mut self, id: TaskId, kind: TaskKind) -> Result<(), StoreError> {
+        self.conn.execute(
+            "update tasks set kind = ?1 where id = ?2",
+            params![kind.as_str(), id],
+        )?;
+        Ok(())
+    }
+
     pub fn set_task_error(&mut self, id: TaskId, error: Option<&str>) -> Result<(), StoreError> {
         self.conn.execute(
             "update tasks set error = ?1 where id = ?2",

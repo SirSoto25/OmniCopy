@@ -64,6 +64,13 @@ impl TaskState {
 }
 
 impl EntryStatus {
+    pub fn needs_work(self) -> bool {
+        matches!(
+            self,
+            Self::Pending | Self::Reading | Self::Writing | Self::Copied | Self::Tested
+        )
+    }
+
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Pending => "pending",

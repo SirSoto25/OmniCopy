@@ -2,8 +2,8 @@ use crate::conflict::{ConflictDecision, FileMeta, decide, free_name};
 use crate::copy::{CopyControl, CopyError, copy_file};
 use crate::hash::{hash_file, verify_file};
 use crate::model::{
-    ConflictPolicy, EntryId, EntryKind, EntryStatus, NewTask, Preferences, TargetId, TaskId,
-    TaskState,
+    ConflictPolicy, EntryId, EntryKind, EntryStatus, HashAlgorithm, NewTask, PathMode, Preferences,
+    TargetId, TaskId, TaskKind, TaskState,
 };
 use crate::platform::PlatformOps;
 use crate::report::{ReportFormat, write_report};
@@ -12,7 +12,7 @@ use crate::store::{Store, StoreError, StoredEntry, TargetRecord, TaskRecord};
 use crossbeam_channel::{Receiver, RecvTimeoutError, Sender, bounded, select, unbounded};
 use std::collections::HashMap;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicU64, Ordering};
@@ -63,6 +63,11 @@ enum Command {
         format: ReportFormat,
         only_failed: bool,
     },
+    Test {
+        sources: Vec<PathBuf>,
+        reply: Sender<Result<TaskId, String>>,
+    },
+    Verify(TaskId),
     Pause(TaskId),
     Resume(TaskId),
     Stop(TaskId),
@@ -184,6 +189,23 @@ impl EngineHandle {
             .map_err(|_| EngineError::Stopped)
     }
 
+    pub fn test(&self, sources: Vec<PathBuf>) -> Result<TaskId, EngineError> {
+        let (reply, response) = crossbeam_channel::bounded(1);
+        self.commands
+            .send(Command::Test { sources, reply })
+            .map_err(|_| EngineError::Stopped)?;
+        response
+            .recv_timeout(Duration::from_secs(30))
+            .map_err(|_| EngineError::Timeout)?
+            .map_err(EngineError::Engine)
+    }
+
+    pub fn verify(&self, id: TaskId) -> Result<(), EngineError> {
+        self.commands
+            .send(Command::Verify(id))
+            .map_err(|_| EngineError::Stopped)
+    }
+
     pub fn export_report(
         &self,
         task_id: TaskId,
@@ -263,6 +285,24 @@ impl EngineHandle {
 
     pub fn next_event(&self, timeout: Duration) -> Option<EngineEvent> {
         self.events.recv_timeout(timeout).ok()
+    }
+
+    pub fn wait_for_task_outcome(&self, task_id: TaskId, timeout: Duration) -> Option<TaskOutcome> {
+        let deadline = Instant::now() + timeout;
+        loop {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                return None;
+            }
+            match self.events.recv_timeout(remaining) {
+                Ok(EngineEvent::TaskFinished {
+                    task_id: finished,
+                    outcome,
+                }) if finished == task_id => return Some(outcome),
+                Ok(_) => {}
+                Err(_) => return None,
+            }
+        }
     }
 
     pub fn drain_events(&self, max: usize) -> Vec<EngineEvent> {
@@ -409,6 +449,8 @@ impl Engine {
                 apply_to_all,
             } => self.resolve_conflict(task_id, entry_id, policy, apply_to_all),
             Command::RetryFailed(id) => self.retry_failed(id),
+            Command::Test { sources, reply } => self.test_sources(sources, reply),
+            Command::Verify(id) => self.verify_task(id),
             Command::ExportReport {
                 task_id,
                 path,
@@ -425,10 +467,28 @@ impl Engine {
     }
 
     fn create_task(&mut self, task: NewTask, reply: Sender<Result<TaskId, String>>) {
-        if task.targets.is_empty() {
+        if task.targets.is_empty() && task.kind != TaskKind::Test {
             let _ = reply.send(Err("a task needs at least one target".to_string()));
             return;
         }
+        let order = if task.kind == TaskKind::Test {
+            TaskKind::Copy
+        } else {
+            task.kind
+        };
+        self.insert_task(task, order, reply);
+    }
+
+    fn insert_task(
+        &mut self,
+        request: NewTask,
+        stored_kind: TaskKind,
+        reply: Sender<Result<TaskId, String>>,
+    ) {
+        let task = NewTask {
+            kind: stored_kind,
+            ..request
+        };
         let created = match self.store.create_task(&task) {
             Ok(created) => created,
             Err(error) => {
@@ -470,7 +530,15 @@ impl Engine {
             .queued_tasks()
             .ok()
             .and_then(|tasks| tasks.first().map(|task| task.id));
-        if let Some(task_id) = next {
+        if let Some(task_id) = next
+            && self
+                .store
+                .entries(task_id)
+                .map(|entries| {
+                    entries.is_empty() || entries.iter().any(|entry| entry.status.needs_work())
+                })
+                .unwrap_or(true)
+        {
             self.begin_scan(task_id);
         }
     }
@@ -516,7 +584,16 @@ impl Engine {
     }
 
     fn spawn_scan(&mut self, task_id: TaskId, task: NewTask) {
-        let target = task.targets[0].clone();
+        let target = task
+            .targets
+            .first()
+            .cloned()
+            .or_else(|| {
+                task.sources
+                    .first()
+                    .and_then(|source| source.parent().map(Path::to_path_buf))
+            })
+            .unwrap_or_default();
         let sources = task.sources;
         let mode = task.path_mode;
         let cancel = self
@@ -717,6 +794,47 @@ impl Engine {
         let _ = reply.send(effective);
     }
 
+    fn test_sources(&mut self, sources: Vec<PathBuf>, reply: Sender<Result<TaskId, String>>) {
+        let task = NewTask {
+            kind: TaskKind::Test,
+            sources,
+            targets: Vec::new(),
+            options: Preferences::default().copy_options(),
+            path_mode: PathMode::AppendName,
+        };
+        self.insert_task(task, TaskKind::Test, reply);
+    }
+
+    fn verify_task(&mut self, task_id: TaskId) {
+        let Ok(task) = self.store.task(task_id) else {
+            return;
+        };
+        if !task.state.is_terminal() {
+            return;
+        }
+        let _ = self.store.set_task_kind(task_id, TaskKind::Verify);
+        let targets = self.store.targets(task_id).unwrap_or_default();
+        self.tasks.insert(
+            task_id,
+            TaskControl {
+                control: CopyControl::default(),
+                targets,
+                start_requested: false,
+                skip_target: Arc::new(AtomicI64::new(-1)),
+                current_entry: Arc::new(AtomicI64::new(-1)),
+                conflict_policy: Arc::new(Mutex::new(task.options.collision_policy)),
+                conflict_lock: Arc::new(Mutex::new(())),
+            },
+        );
+        let _ = self.store.set_task_state(task_id, TaskState::Queued);
+        self.emit(EngineEvent::TaskStateChanged {
+            task_id,
+            state: TaskState::Queued,
+        });
+        self.emit_task_list();
+        self.start_next();
+    }
+
     fn retry_failed(&mut self, task_id: TaskId) {
         let Ok(task) = self.store.task(task_id) else {
             return;
@@ -901,13 +1019,26 @@ impl Engine {
         if let Some(target_id) = target_id
             && snapshot.status != EntryStatus::ScanError
         {
-            let _ = self.store.set_target_state(
-                snapshot.id,
-                target_id,
+            let target_valid = matches!(
                 snapshot.status,
-                snapshot.target_hash.as_deref(),
-                snapshot.error_message.as_deref(),
+                EntryStatus::Pending
+                    | EntryStatus::Writing
+                    | EntryStatus::Copied
+                    | EntryStatus::Verified
+                    | EntryStatus::Skipped
+                    | EntryStatus::Error
+                    | EntryStatus::Mismatch
+                    | EntryStatus::Deleted
             );
+            if target_valid {
+                let _ = self.store.set_target_state(
+                    snapshot.id,
+                    target_id,
+                    snapshot.status,
+                    snapshot.target_hash.as_deref(),
+                    snapshot.error_message.as_deref(),
+                );
+            }
         }
     }
 
@@ -1157,6 +1288,155 @@ fn file_meta(metadata: &fs::Metadata) -> FileMeta {
     }
 }
 
+fn run_test(
+    task_id: TaskId,
+    entries: &[StoredEntry],
+    control: &CopyControl,
+    tx: &Sender<Internal>,
+) {
+    let mut failed = 0u32;
+    let mut done = 0u32;
+    for entry in entries.iter().filter(|entry| entry.kind == EntryKind::File) {
+        if control.cancel.is_cancelled() {
+            let _ = tx.send(Internal::Finished {
+                task_id,
+                outcome: TaskOutcome::Cancelled,
+                error: None,
+            });
+            return;
+        }
+        match hash_file(
+            &entry.source_path,
+            HashAlgorithm::Sha256,
+            &control.cancel,
+            |_| {},
+        ) {
+            Ok(hash) => {
+                done += 1;
+                let _ = tx.send(Internal::EntryUpdated {
+                    task_id,
+                    entry: updated_snapshot(entry, EntryStatus::Tested, Some(hash), None, None),
+                });
+            }
+            Err(error) => {
+                failed += 1;
+                let _ = tx.send(Internal::EntryUpdated {
+                    task_id,
+                    entry: updated_snapshot(
+                        entry,
+                        EntryStatus::Error,
+                        None,
+                        None,
+                        Some(error.to_string()),
+                    ),
+                });
+            }
+        }
+    }
+    let outcome = if failed > 0 {
+        TaskOutcome::CompletedWithErrors
+    } else {
+        TaskOutcome::Success
+    };
+    let _ = tx.send(Internal::Finished {
+        task_id,
+        outcome,
+        error: (failed > 0).then(|| format!("{failed} files could not be read")),
+    });
+    let _ = done;
+}
+
+fn run_verify(
+    task_id: TaskId,
+    entries: &[StoredEntry],
+    control: &CopyControl,
+    tx: &Sender<Internal>,
+) {
+    let mut failed = 0u32;
+    for entry in entries.iter().filter(|entry| entry.kind == EntryKind::File) {
+        if control.cancel.is_cancelled() {
+            let _ = tx.send(Internal::Finished {
+                task_id,
+                outcome: TaskOutcome::Cancelled,
+                error: None,
+            });
+            return;
+        }
+        let Some(destination) = entry.targets.first().map(|target| target.dest_path.clone()) else {
+            failed += 1;
+            continue;
+        };
+        let Some(expected) = entry.source_hash.as_deref() else {
+            let _ = tx.send(Internal::EntryUpdated {
+                task_id,
+                entry: updated_snapshot(
+                    entry,
+                    EntryStatus::Skipped,
+                    None,
+                    None,
+                    Some("no source hash to compare".to_string()),
+                ),
+            });
+            continue;
+        };
+        match verify_file(
+            &destination,
+            expected,
+            HashAlgorithm::Sha256,
+            &control.cancel,
+        ) {
+            Ok(true) => {
+                let _ = tx.send(Internal::EntryUpdated {
+                    task_id,
+                    entry: updated_snapshot(
+                        entry,
+                        EntryStatus::Verified,
+                        Some(expected.to_string()),
+                        Some(expected.to_string()),
+                        None,
+                    ),
+                });
+            }
+            Ok(false) => {
+                failed += 1;
+                let _ = tx.send(Internal::EntryUpdated {
+                    task_id,
+                    entry: updated_snapshot(
+                        entry,
+                        EntryStatus::Mismatch,
+                        Some(expected.to_string()),
+                        None,
+                        Some("hash mismatch".to_string()),
+                    ),
+                });
+            }
+            Err(error) => {
+                failed += 1;
+                let _ = tx.send(Internal::EntryUpdated {
+                    task_id,
+                    entry: updated_snapshot(
+                        entry,
+                        EntryStatus::Error,
+                        None,
+                        None,
+                        Some(error.to_string()),
+                    ),
+                });
+            }
+        }
+    }
+    let outcome = if failed > 0 {
+        TaskOutcome::CompletedWithErrors
+    } else {
+        TaskOutcome::Success
+    };
+    let _ = tx.send(Internal::Finished {
+        task_id,
+        outcome,
+        error: None,
+    });
+}
+
 fn snapshot_of(entry: &StoredEntry) -> EntrySnapshot {
     EntrySnapshot {
         id: entry.id,
@@ -1204,6 +1484,14 @@ fn run_entries(
     conflict_lock: Arc<Mutex<()>>,
     tx: Sender<Internal>,
 ) {
+    if task.kind == TaskKind::Test {
+        run_test(task_id, &entries, &control, &tx);
+        return;
+    }
+    if task.kind == TaskKind::Verify {
+        run_verify(task_id, &entries, &control, &tx);
+        return;
+    }
     let mut failed = 0u32;
 
     for entry in entries.iter().filter(|entry| entry.kind == EntryKind::Dir) {
