@@ -67,6 +67,8 @@ pub struct StoredEntry {
     pub source_hash: Option<String>,
     pub error_message: Option<String>,
     pub targets: Vec<EntryTargetState>,
+    /// Destination root per target, in the same order as `targets`.
+    pub target_roots: Vec<PathBuf>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -343,6 +345,11 @@ impl Store {
     }
 
     pub fn entries(&self, task_id: TaskId) -> Result<Vec<StoredEntry>, StoreError> {
+        let target_roots: Vec<(TargetId, PathBuf)> = self
+            .targets(task_id)?
+            .into_iter()
+            .map(|target| (target.id, target.path))
+            .collect();
         let mut stmt = self.conn.prepare(
             "select e.id, e.task_id, e.source_root, e.source_path, e.relative_path,
                     e.kind, e.size, e.mtime_ms, e.status, e.source_hash, e.error_message,
@@ -398,6 +405,7 @@ impl Store {
                     source_hash: row.source_hash,
                     error_message: row.error_message,
                     targets: Vec::new(),
+                    target_roots: Vec::new(),
                 });
             }
             if let (Some(target_id), Some(dest_path)) = (row.target_id, row.dest_path)
@@ -414,6 +422,19 @@ impl Store {
         }
         if let Some(entry) = current {
             entries.push(entry);
+        }
+        for entry in &mut entries {
+            entry.target_roots = entry
+                .targets
+                .iter()
+                .map(|target| {
+                    target_roots
+                        .iter()
+                        .find(|(id, _)| *id == target.target_id)
+                        .map(|(_, path)| path.clone())
+                        .unwrap_or_default()
+                })
+                .collect();
         }
         Ok(entries)
     }

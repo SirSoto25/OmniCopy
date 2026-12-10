@@ -47,6 +47,9 @@ pub enum Message {
     CycleHistory,
     CycleConflict,
     CycleOnFinish,
+    UseTarget(PathBuf),
+    AddFavorite(PathBuf),
+    RemoveFavorite(PathBuf),
     ResolveConflict {
         policy: ConflictPolicy,
         apply_to_all: bool,
@@ -175,6 +178,7 @@ pub struct TaskView {
     pub files_skipped: u32,
     pub files_failed: u32,
     pub totals: Totals,
+    pub speed_history: std::collections::VecDeque<f64>,
 }
 
 impl Default for TaskView {
@@ -194,6 +198,7 @@ impl Default for TaskView {
             files_skipped: 0,
             files_failed: 0,
             totals: Totals::default(),
+            speed_history: std::collections::VecDeque::with_capacity(120),
         }
     }
 }
@@ -361,6 +366,10 @@ impl AppState {
                     task.files_failed = files_failed;
                     task.speed_bps = speed_bps;
                     task.eta_secs = eta_secs;
+                    if task.speed_history.len() >= 120 {
+                        task.speed_history.pop_front();
+                    }
+                    task.speed_history.push_back(speed_bps);
                     task.progress = if bytes_total > 0 {
                         (bytes_done as f32 / bytes_total as f32).clamp(0.0, 1.0)
                     } else {
@@ -461,6 +470,7 @@ impl App {
             Ok((engine, instance)) => {
                 let _ = engine.recover();
                 let _ = engine.load_preferences();
+                let _ = engine.load_targets();
                 Self {
                     engine: Some(engine),
                     _instance: Some(instance),
@@ -558,6 +568,19 @@ impl App {
             Message::CycleHistory => {
                 state.state.preferences_draft.history_days =
                     next_history(state.state.preferences_draft.history_days);
+            }
+            Message::UseTarget(path) => {
+                state.state.target = Some(path);
+            }
+            Message::AddFavorite(path) => {
+                if let Some(engine) = &state.engine {
+                    let _ = engine.add_favorite(path);
+                }
+            }
+            Message::RemoveFavorite(path) => {
+                if let Some(engine) = &state.engine {
+                    let _ = engine.remove_favorite(path);
+                }
             }
             Message::CycleOnFinish => {
                 state.state.preferences_draft.on_finish =
@@ -739,7 +762,9 @@ impl App {
             .height(Length::Fill)
             .into(),
             Tab::Options => options_view(&state.state),
-            _ => container(text("This tab lands in M2")).padding(24).into(),
+            Tab::Target => crate::views::target_tab::view(&state.state),
+            Tab::Status => status_view(&state.state),
+            Tab::Log => log_view(&state.state),
         };
         let main = column![tabs(), content]
             .spacing(12)
@@ -970,8 +995,8 @@ fn tabs() -> Element<'static, Message> {
         button(text("File List")).on_press(Message::Tab(Tab::FileList)),
         button(text("Target")),
         button(text("Options")).on_press(Message::Tab(Tab::Options)),
-        button(text("Status")),
-        button(text("Log")),
+        button(text("Status")).on_press(Message::Tab(Tab::Status)),
+        button(text("Log")).on_press(Message::Tab(Tab::Log)),
     ]
     .spacing(6)
     .into()
@@ -1225,6 +1250,43 @@ fn history_label(days: u32) -> String {
         7 => "1 week".to_string(),
         other => format!("{other} days"),
     }
+}
+
+fn status_view(state: &AppState) -> Element<'_, Message> {
+    let Some(task) = &state.task else {
+        return container(text("No task selected")).padding(24).into();
+    };
+    let mut content = column![text("Status").size(16)].spacing(6);
+    for (label, value) in crate::views::status_tab::status_lines(task) {
+        content =
+            content.push(row![text(label).width(120).size(12), text(value).size(12)].spacing(8));
+    }
+    container(content).padding(16).into()
+}
+
+fn log_view(state: &AppState) -> Element<'_, Message> {
+    let Some(task) = &state.task else {
+        return container(text("No task selected")).padding(24).into();
+    };
+    let samples: Vec<u64> = task
+        .speed_history
+        .iter()
+        .map(|speed| *speed as u64)
+        .collect();
+    let graph = crate::views::log_tab::log_lines(&samples, 1);
+    column![
+        text("Log").size(16),
+        text(graph.first().cloned().unwrap_or_default()).size(20),
+        text(format!(
+            "{} files · {}",
+            task.files.len(),
+            state.error.clone().unwrap_or_default()
+        ))
+        .size(12),
+    ]
+    .spacing(8)
+    .padding(16)
+    .into()
 }
 
 fn state_label(state: TaskState) -> &'static str {

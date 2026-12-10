@@ -56,7 +56,7 @@ Verify a file against a hash in the clipboard,verification,should,yes,no,"P2; M4
 Re-verify a destination later from history,verification,should,yes,no,"P2 uses stored source hashes; M4 implemented, manual pending"
 Preserve file attributes,metadata,should,yes,no,P2
 Copy only the folder structure,metadata,should,yes,no,P2
-Copy to multiple targets at once,metadata,should,yes,no,P2 Pro feature in the original
+Copy to multiple targets at once,metadata,should,yes,no,"P2 Pro feature in the original; M5 implemented, manual pending"
 Symlink and junction policy,metadata,should,yes,no,P2 copy target content skip directory links
 Hard links copied as regular files,metadata,should,yes,no,P2 matches original
 Dark and light themes,ui,should,yes,no,P2
@@ -67,10 +67,10 @@ Always on top,ui,should,yes,no,P2
 Window geometry persistence,ui,should,yes,no,P2
 HiDPI and multi-monitor support,ui,should,yes,no,P2
 Keyboard shortcuts and navigation,ui,should,yes,no,P2
-On-finish actions close keep open shutdown sleep hibernate,ui,should,yes,no,P2 shutdown needs OS API
-Favorites in the Target tab,ui,should,yes,no,P2
-Status tab with per-file progress and summary,ui,should,yes,no,P2
-Log tab with speed graph runs and text log,ui,should,yes,no,P2
+On-finish actions close keep open shutdown sleep hibernate,ui,should,yes,no,"P2 shutdown needs OS API; M5 implemented, manual pending"
+Favorites in the Target tab,ui,should,yes,no,"P2; M5 implemented, manual pending"
+Status tab with per-file progress and summary,ui,should,yes,no,"P2; M5 implemented, manual pending"
+Log tab with speed graph runs and text log,ui,should,yes,no,"P2; M5 implemented, manual pending"
 Clone and rescan a task,history,should,yes,no,P2
 SQLite-backed history and state,history,should,yes,no,"P2 rusqlite bundled; M2 implemented, manual pending"
 Export HTML CSV and TXT reports,reports,should,yes,no,"P2; M3 implemented, manual pending"

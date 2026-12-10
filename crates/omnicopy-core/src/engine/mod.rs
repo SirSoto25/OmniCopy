@@ -1234,6 +1234,26 @@ impl Engine {
     }
 
     fn persist_entry_update(&mut self, task_id: TaskId, snapshot: &EntrySnapshot) {
+        if !snapshot.targets.is_empty() {
+            for target in &snapshot.targets {
+                let _ = self.store.set_target_state(
+                    snapshot.id,
+                    target.target_id,
+                    target.status,
+                    target.target_hash.as_deref(),
+                    target.error_message.as_deref(),
+                );
+            }
+            let _ = self.store.set_entry_status(
+                snapshot.id,
+                snapshot.status,
+                snapshot.error_message.as_deref(),
+            );
+            if let Some(hash) = &snapshot.source_hash {
+                let _ = self.store.set_entry_hash(snapshot.id, hash);
+            }
+            return;
+        }
         let target_id = self
             .tasks
             .get(&task_id)
@@ -1647,6 +1667,7 @@ fn run_test_sources(
                 source_hash: None,
                 error_message: None,
                 targets: Vec::new(),
+                target_roots: Vec::new(),
             };
             match hash_file(
                 &entry.source_path,
@@ -1890,7 +1911,6 @@ fn run_entries(
         }
     }
 
-    let target_root = task.targets.first().cloned().unwrap_or_default();
     let bytes_done = Arc::new(AtomicU64::new(0));
     let files_done = Arc::new(AtomicU32::new(0));
     let files_skipped = Arc::new(AtomicU32::new(0));
@@ -1975,8 +1995,8 @@ fn run_entries(
         let worker_skipped = files_skipped.clone();
         let worker_failed = files_failed.clone();
         let worker_tx = tx.clone();
-        let worker_root = target_root.clone();
         let worker_policy = conflict_policy.clone();
+        let default_target_root = task.targets.first().cloned();
         let worker_conflict_lock = conflict_lock.clone();
         workers.push(thread::spawn(move || {
             while let Ok(entry) = receiver.recv() {
@@ -2001,7 +2021,16 @@ fn run_entries(
                 let _ = &mut source_hash;
                 let mut target_results: Vec<TargetResult> = Vec::new();
                 let mut cancelled_here = false;
-                for target in &targets {
+                for (target_index, target) in targets.iter().enumerate() {
+                    let target_root = entry
+                        .target_roots
+                        .get(target_index)
+                        .cloned()
+                        .or_else(|| default_target_root.clone())
+                        .unwrap_or_default();
+                    if let Some(parent) = target.dest_path.parent() {
+                        let _ = fs::create_dir_all(parent);
+                    }
                     let mut destination = target.dest_path.clone();
                     let mut mode = DestinationMode::Replace;
                     if destination.exists() {
@@ -2102,7 +2131,7 @@ fn run_entries(
                     let result = copy_file_with_mode(
                         &entry.source_path,
                         &destination,
-                        &worker_root,
+                        &target_root,
                         &options,
                         &worker_control,
                         &|| worker_skip.load(Ordering::Relaxed) == entry.id,
