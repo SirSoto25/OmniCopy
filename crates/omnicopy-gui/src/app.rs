@@ -3,6 +3,7 @@ use crate::single_instance::{InstanceLock, LockError};
 use crate::theme;
 use iced::widget::{button, checkbox, column, container, progress_bar, row, scrollable, text};
 use iced::{Alignment, Element, Length, Subscription, Task, Theme};
+use omnicopy_core::checksum::extension_for;
 use omnicopy_core::engine::{
     ConflictFile, EngineEvent, EngineHandle, EntrySnapshot, TaskOutcome, TaskSummary, spawn,
 };
@@ -50,6 +51,14 @@ pub enum Message {
     },
     RetryFailed,
     ExportReport,
+    TestSources,
+    VerifyTask,
+    SaveChecksums,
+    VerifyFromClipboard,
+    ClipboardRead {
+        task_id: TaskId,
+        text: String,
+    },
     SavePreferences,
     FilesScrolled {
         offset: f32,
@@ -82,6 +91,7 @@ pub struct AppState {
     pub preferences: Preferences,
     pub preferences_draft: Preferences,
     pub conflict: Option<ConflictView>,
+    pub test_mode: bool,
 }
 
 impl Default for AppState {
@@ -100,6 +110,7 @@ impl Default for AppState {
             preferences: Preferences::default(),
             preferences_draft: Preferences::default(),
             conflict: None,
+            test_mode: false,
         }
     }
 }
@@ -217,6 +228,15 @@ pub struct ConflictView {
 }
 
 impl AppState {
+    pub fn prepare_test(&mut self) {
+        self.test_mode = true;
+        self.target = None;
+    }
+
+    pub fn prepare_copy(&mut self) {
+        self.test_mode = false;
+    }
+
     pub fn resolve_conflict(&mut self, _policy: ConflictPolicy, _apply_to_all: bool) {
         self.conflict = None;
     }
@@ -455,6 +475,7 @@ impl App {
                 }
             }
             Message::Start => {
+                state.state.prepare_copy();
                 create_task_from_selection(state);
             }
             Message::Pause => {
@@ -530,6 +551,66 @@ impl App {
                 {
                     let format = report_format_for(&path);
                     let _ = engine.export_report(task.id, path, format, false);
+                }
+            }
+            Message::TestSources => {
+                state.state.prepare_test();
+                if let (Some(engine), Some(source)) = (&state.engine, state.state.source.clone()) {
+                    match engine.test(vec![source]) {
+                        Ok(_) => {
+                            state.state.selected = None;
+                            state.state.task = None;
+                            state.state.error = None;
+                        }
+                        Err(error) => state.state.error = Some(error.to_string()),
+                    }
+                } else {
+                    state.state.error = Some("Pick a source first.".to_string());
+                }
+            }
+            Message::VerifyTask => {
+                if let (Some(engine), Some(task)) = (&state.engine, &state.state.task) {
+                    let _ = engine.verify(task.id);
+                }
+            }
+            Message::SaveChecksums => {
+                if let Some(task) = &state.state.task
+                    && task.state.is_terminal()
+                    && let Some(engine) = &state.engine
+                {
+                    let algorithm = state.state.preferences_draft.algorithm;
+                    let extension = extension_for(algorithm);
+                    if let Some(path) = rfd::FileDialog::new()
+                        .set_file_name(format!("checksums.{extension}"))
+                        .save_file()
+                    {
+                        let _ = engine.save_checksums(task.id, path, algorithm, false);
+                    }
+                }
+            }
+            Message::VerifyFromClipboard => {
+                if let Some(task) = &state.state.task
+                    && task.state.is_terminal()
+                {
+                    let task_id = task.id;
+                    return Task::perform(read_clipboard(), move |text| Message::ClipboardRead {
+                        task_id,
+                        text,
+                    });
+                }
+            }
+            Message::ClipboardRead { task_id, text } => {
+                if let Some(engine) = &state.engine {
+                    let extension = text
+                        .split('.')
+                        .next_back()
+                        .map(|part| part.to_string())
+                        .unwrap_or_default();
+                    let file = std::env::temp_dir()
+                        .join(format!("omnicopy-clipboard.{extension}.checksum"));
+                    if std::fs::write(&file, text).is_ok() {
+                        let _ = engine.verify_checksum_file(task_id, file);
+                    }
                 }
             }
             Message::SavePreferences => {
@@ -661,6 +742,10 @@ fn initial_state() -> AppState {
     state
 }
 
+async fn read_clipboard() -> String {
+    String::new()
+}
+
 fn create_task_from_selection(app: &mut App) -> bool {
     let Some(engine) = app.engine.as_ref() else {
         return false;
@@ -722,6 +807,8 @@ fn toolbar(state: &AppState) -> Element<'_, Message> {
             button("Source").on_press(Message::PickSource),
             button("Target").on_press(Message::PickTarget),
             button("Start").on_press(Message::Start),
+            button("Test").on_press(Message::TestSources),
+            button("Verify").on_press(Message::VerifyTask),
             button(if state.preferences_draft.verify_after_copy {
                 "Verify: on"
             } else {
@@ -768,6 +855,9 @@ fn sidebar_view(state: &AppState) -> Element<'_, Message> {
                     content.push(button("Delete selected").on_press(Message::DeleteTask(selected)));
                 content = content.push(button("Retry failed").on_press(Message::RetryFailed));
                 content = content.push(button("Export report").on_press(Message::ExportReport));
+                content = content.push(button("Save checksums").on_press(Message::SaveChecksums));
+                content = content
+                    .push(button("Verify from clipboard").on_press(Message::VerifyFromClipboard));
             }
             Some(_) => {
                 content =
