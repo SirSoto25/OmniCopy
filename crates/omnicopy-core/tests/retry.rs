@@ -1,3 +1,5 @@
+#![cfg(unix)]
+
 use omnicopy_core::engine::{EngineEvent, TaskOutcome, spawn};
 use omnicopy_core::model::*;
 use omnicopy_core::platform::SystemPlatform;
