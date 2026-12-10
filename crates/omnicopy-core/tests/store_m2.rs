@@ -95,7 +95,8 @@ fn second_store_on_the_same_file_is_refused() {
     let first = Store::open(&path).unwrap();
     match Store::open(&path) {
         Err(StoreError::Locked) => {}
-        other => panic!("second open returned {other:?}"),
+        Err(error) => panic!("second open returned {error}"),
+        Ok(_) => panic!("second open unexpectedly succeeded"),
     }
     drop(first);
     assert!(Store::open(&path).is_ok());
