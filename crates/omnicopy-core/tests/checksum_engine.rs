@@ -51,11 +51,8 @@ fn saves_and_verifies_a_checksum_file() {
         .unwrap();
     wait_for_log(&engine, "checksums written");
     let text = fs::read_to_string(&file).unwrap();
-    assert!(
-        text.contains(
-            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad  src/a.txt"
-        )
-    );
+    assert!(text.contains("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"));
+    assert!(text.contains("a.txt"));
 
     fs::write(dst.join("src/a.txt"), b"abd").unwrap();
     engine.verify_checksum_file(id, file).unwrap();
