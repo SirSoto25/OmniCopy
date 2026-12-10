@@ -10,11 +10,11 @@ use std::fs;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicU64, Ordering};
 use std::thread::{self, JoinHandle};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 pub mod event;
 
-pub use event::{EngineEvent, EntrySnapshot, TaskOutcome};
+pub use event::{EngineEvent, EntrySnapshot, TaskOutcome, TaskSummary};
 
 #[derive(Debug, thiserror::Error)]
 pub enum EngineError {
@@ -24,12 +24,18 @@ pub enum EngineError {
     Store(#[from] StoreError),
     #[error("io error: {0}")]
     Io(#[from] std::io::Error),
+    #[error("engine error: {0}")]
+    Engine(String),
 }
 
 enum Command {
-    CreateTask(NewTask),
+    CreateTask {
+        task: NewTask,
+        reply: Sender<Result<TaskId, String>>,
+    },
     Start(TaskId),
     CancelScan(TaskId),
+    CancelTask(TaskId),
     Pause(TaskId),
     Resume(TaskId),
     Stop(TaskId),
@@ -83,10 +89,15 @@ pub struct EngineHandle {
 }
 
 impl EngineHandle {
-    pub fn create_task(&self, task: NewTask) -> Result<(), EngineError> {
+    pub fn create_task(&self, task: NewTask) -> Result<TaskId, EngineError> {
+        let (reply, response) = crossbeam_channel::bounded(1);
         self.commands
-            .send(Command::CreateTask(task))
-            .map_err(|_| EngineError::Stopped)
+            .send(Command::CreateTask { task, reply })
+            .map_err(|_| EngineError::Stopped)?;
+        response
+            .recv_timeout(Duration::from_secs(5))
+            .map_err(|_| EngineError::Stopped)?
+            .map_err(EngineError::Engine)
     }
 
     pub fn start(&self, id: TaskId) -> Result<(), EngineError> {
@@ -98,6 +109,12 @@ impl EngineHandle {
     pub fn cancel_scan(&self, id: TaskId) -> Result<(), EngineError> {
         self.commands
             .send(Command::CancelScan(id))
+            .map_err(|_| EngineError::Stopped)
+    }
+
+    pub fn cancel_task(&self, id: TaskId) -> Result<(), EngineError> {
+        self.commands
+            .send(Command::CancelTask(id))
             .map_err(|_| EngineError::Stopped)
     }
 
@@ -167,6 +184,7 @@ pub fn spawn(store: Store, _platform: Arc<dyn PlatformOps>) -> Result<EngineHand
                 tasks: HashMap::new(),
                 runners: HashMap::new(),
                 active: None,
+                scanning: None,
             };
             engine.run();
             drop(keepalive);
@@ -187,6 +205,7 @@ struct Engine {
     tasks: HashMap<TaskId, TaskControl>,
     runners: HashMap<TaskId, JoinHandle<()>>,
     active: Option<TaskId>,
+    scanning: Option<TaskId>,
 }
 
 impl Engine {
@@ -226,7 +245,7 @@ impl Engine {
 
     fn handle_command(&mut self, command: Command) {
         match command {
-            Command::CreateTask(task) => self.create_task(task),
+            Command::CreateTask { task, reply } => self.create_task(task, reply),
             Command::Start(id) => self.start_task(id),
             Command::CancelScan(id) => {
                 if let Some(control) = self.tasks.get(&id) {
@@ -234,6 +253,7 @@ impl Engine {
                     control.control.pause.resume();
                 }
             }
+            Command::CancelTask(id) => self.cancel_task(id),
             Command::Pause(id) => self.pause_task(id),
             Command::Resume(id) => self.resume_task(id),
             Command::Stop(id) => self.stop_task(id),
@@ -242,21 +262,24 @@ impl Engine {
         }
     }
 
-    fn create_task(&mut self, task: NewTask) {
+    fn create_task(
+        &mut self,
+        task: NewTask,
+        reply: Sender<Result<TaskId, String>>,
+    ) {
         if task.targets.is_empty() {
-            tracing::error!("a task needs at least one target");
+            let _ = reply.send(Err("a task needs at least one target".to_string()));
             return;
         }
         let created = match self.store.create_task(&task) {
             Ok(created) => created,
             Err(error) => {
                 tracing::error!("could not create task: {error}");
+                let _ = reply.send(Err(error.to_string()));
                 return;
             }
         };
-        if let Err(error) = self.store.set_task_state(created.id, TaskState::Scanning) {
-            tracing::error!("could not mark task scanning: {error}");
-        }
+        let _ = reply.send(Ok(created.id));
         self.tasks.insert(
             created.id,
             TaskControl {
@@ -269,13 +292,51 @@ impl Engine {
         );
         self.emit(EngineEvent::TaskCreated {
             task_id: created.id,
-            state: TaskState::Scanning,
+            state: TaskState::Queued,
         });
+        self.emit_task_list();
+        self.start_next();
+    }
+
+    fn start_next(&mut self) {
+        if self.active.is_some() || self.scanning.is_some() {
+            return;
+        }
+        let next = self
+            .store
+            .queued_tasks()
+            .ok()
+            .and_then(|tasks| tasks.first().map(|task| task.id));
+        if let Some(task_id) = next {
+            self.begin_scan(task_id);
+        }
+    }
+
+    fn begin_scan(&mut self, task_id: TaskId) {
+        if self.active.is_some() || self.scanning.is_some() {
+            return;
+        }
+        let task = match self.store.task(task_id) {
+            Ok(task) => task,
+            Err(_) => return,
+        };
+        if task.state != TaskState::Queued {
+            return;
+        }
+        let _ = self.store.set_task_state(task_id, TaskState::Scanning);
         self.emit(EngineEvent::TaskStateChanged {
-            task_id: created.id,
+            task_id,
             state: TaskState::Scanning,
         });
-        self.spawn_scan(created.id, task);
+        self.scanning = Some(task_id);
+        let new_task = NewTask {
+            kind: task.kind,
+            sources: task.sources,
+            targets: task.targets,
+            options: task.options,
+            path_mode: task.path_mode,
+        };
+        self.spawn_scan(task_id, new_task);
     }
 
     fn spawn_scan(&mut self, task_id: TaskId, task: NewTask) {
@@ -304,12 +365,11 @@ impl Engine {
     fn start_task(&mut self, task_id: TaskId) {
         let state = self.store.task(task_id).map(|task| task.state);
         match state {
-            Ok(TaskState::Scanning) => {
-                if let Some(control) = self.tasks.get_mut(&task_id) {
-                    control.start_requested = true;
-                }
+            Ok(TaskState::Queued) => self.begin_scan(task_id),
+            Ok(TaskState::Paused) if self.active.is_none() && self.scanning.is_none() => {
+                self.start_runner(task_id);
             }
-            Ok(TaskState::Queued) => self.run_task(task_id),
+            Ok(TaskState::Scanning) => {}
             _ => {}
         }
     }
@@ -342,8 +402,43 @@ impl Engine {
         });
     }
 
-    fn stop_task(&mut self, task_id: TaskId) {
+    fn cancel_task(&mut self, task_id: TaskId) {
+        if self.active == Some(task_id) {
+            self.stop_task(task_id);
+            return;
+        }
         let state = self.store.task(task_id).map(|task| task.state).ok();
+        match state {
+            Some(TaskState::Queued | TaskState::Paused) => {
+                let _ = self.store.set_task_state(task_id, TaskState::Cancelled);
+                self.tasks.remove(&task_id);
+                self.emit(EngineEvent::TaskStateChanged {
+                    task_id,
+                    state: TaskState::Cancelled,
+                });
+                self.emit(EngineEvent::TaskFinished {
+                    task_id,
+                    outcome: TaskOutcome::Cancelled,
+                });
+                self.emit_task_list();
+                self.start_next();
+            }
+            Some(TaskState::Scanning) => {
+                if let Some(control) = self.tasks.get(&task_id) {
+                    control.control.cancel.cancel();
+                    control.control.pause.resume();
+                }
+                let _ = self.store.set_task_state(task_id, TaskState::Stopping);
+                self.emit(EngineEvent::TaskStateChanged {
+                    task_id,
+                    state: TaskState::Stopping,
+                });
+            }
+            _ => {}
+        }
+    }
+
+    fn stop_task(&mut self, task_id: TaskId) {        let state = self.store.task(task_id).map(|task| task.state).ok();
         match state {
             Some(TaskState::Scanning) => {
                 if let Some(control) = self.tasks.get(&task_id) {
@@ -380,7 +475,7 @@ impl Engine {
         }
     }
 
-    fn run_task(&mut self, task_id: TaskId) {
+    fn start_runner(&mut self, task_id: TaskId) {
         if self.active.is_some() {
             return;
         }
@@ -518,11 +613,12 @@ impl Engine {
                     .insert_entries(task_id, &targets, &scanned.entries)
                 {
                     tracing::error!("could not persist scan: {error}");
+                    self.scanning = None;
                     self.finish_task(task_id, TaskOutcome::Failed, Some(error.to_string()));
                     return;
                 }
                 let _ = self.store.set_task_totals(task_id, totals);
-                let _ = self.store.set_task_state(task_id, TaskState::Queued);
+                self.scanning = None;
                 let entries = self.store.entries(task_id).unwrap_or_default();
                 let snapshots: Vec<EntrySnapshot> = entries.iter().map(snapshot_of).collect();
                 self.emit(EngineEvent::EntriesLoaded {
@@ -534,23 +630,14 @@ impl Engine {
                     files: totals.files,
                     bytes: totals.bytes,
                 });
-                self.emit(EngineEvent::TaskStateChanged {
-                    task_id,
-                    state: TaskState::Queued,
-                });
-                let start = self
-                    .tasks
-                    .get(&task_id)
-                    .map(|control| control.start_requested)
-                    .unwrap_or(false);
-                if start {
-                    self.run_task(task_id);
-                }
+                self.start_runner(task_id);
             }
             Err(ScanError::Cancelled) => {
+                self.scanning = None;
                 self.finish_task(task_id, TaskOutcome::Cancelled, None);
             }
             Err(error) => {
+                self.scanning = None;
                 self.finish_task(task_id, TaskOutcome::Failed, Some(error.to_string()));
             }
         }
@@ -562,6 +649,17 @@ impl Engine {
             TaskOutcome::Cancelled => TaskState::Cancelled,
             TaskOutcome::Failed => TaskState::Failed,
         };
+        let history_days = self
+            .store
+            .preferences()
+            .map(|preferences| preferences.history_days)
+            .unwrap_or(7);
+        let expires_at = if history_days > 0 {
+            Some(now_ms() + i64::from(history_days) * 86_400_000)
+        } else {
+            None
+        };
+        let _ = self.store.set_history_expiry(task_id, expires_at);
         let _ = self.store.set_task_state(task_id, state);
         if let Some(runner) = self.runners.remove(&task_id) {
             let _ = runner.join();
@@ -569,6 +667,9 @@ impl Engine {
         self.tasks.remove(&task_id);
         if self.active == Some(task_id) {
             self.active = None;
+        }
+        if self.scanning == Some(task_id) {
+            self.scanning = None;
         }
         if let Some(error) = error.or_else(|| {
             (outcome == TaskOutcome::CompletedWithErrors).then(|| "some files failed".to_string())
@@ -581,6 +682,26 @@ impl Engine {
         }
         self.emit(EngineEvent::TaskStateChanged { task_id, state });
         self.emit(EngineEvent::TaskFinished { task_id, outcome });
+        self.emit_task_list();
+        self.start_next();
+    }
+
+    fn emit_task_list(&self) {
+        let tasks = self
+            .store
+            .all_tasks()
+            .unwrap_or_default()
+            .into_iter()
+            .map(|task| TaskSummary {
+                id: task.id,
+                state: task.state,
+                sources: task.sources,
+                targets: task.targets,
+                totals: task.totals,
+                created_at: task.created_at,
+            })
+            .collect();
+        self.emit(EngineEvent::TaskList { tasks });
     }
 
     fn emit(&self, event: EngineEvent) {
@@ -588,8 +709,14 @@ impl Engine {
     }
 }
 
-fn snapshot_of(entry: &StoredEntry) -> EntrySnapshot {
-    EntrySnapshot {
+fn now_ms() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_millis() as i64)
+        .unwrap_or(0)
+}
+
+fn snapshot_of(entry: &StoredEntry) -> EntrySnapshot {    EntrySnapshot {
         id: entry.id,
         relative_path: entry.relative_path.clone(),
         kind: entry.kind,

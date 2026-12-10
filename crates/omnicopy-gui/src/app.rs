@@ -259,6 +259,7 @@ impl AppState {
                     };
                 }
             }
+            EngineEvent::TaskList { .. } => {}
             EngineEvent::LogLine { line, .. } => {
                 self.error = Some(line);
             }
@@ -480,7 +481,7 @@ fn create_task_from_selection(app: &mut App) -> bool {
         path_mode: PathMode::AppendName,
     };
     match engine.create_task(task) {
-        Ok(()) => {
+        Ok(_) => {
             app.state.task = None;
             app.state.error = None;
             true
