@@ -1,20 +1,27 @@
+use crate::conflict::{ConflictDecision, FileMeta, decide, free_name};
 use crate::copy::{CopyControl, CopyError, copy_file};
 use crate::hash::{hash_file, verify_file};
-use crate::model::{EntryKind, EntryStatus, NewTask, Preferences, TaskId, TaskState};
+use crate::model::{
+    ConflictPolicy, EntryId, EntryKind, EntryStatus, NewTask, Preferences, TargetId, TaskId,
+    TaskState,
+};
 use crate::platform::PlatformOps;
+use crate::report::{ReportFormat, write_report};
 use crate::scan::{ScanError, Scanned, scan_task};
 use crate::store::{Store, StoreError, StoredEntry, TargetRecord, TaskRecord};
-use crossbeam_channel::{Receiver, Sender, select, unbounded};
+use crossbeam_channel::{Receiver, RecvTimeoutError, Sender, bounded, select, unbounded};
 use std::collections::HashMap;
 use std::fs;
+use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicU64, Ordering};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 pub mod event;
 
-pub use event::{EngineEvent, EntrySnapshot, TaskOutcome, TaskSummary};
+pub use event::{ConflictFile, EngineEvent, EntrySnapshot, TaskOutcome, TaskSummary};
 
 #[derive(Debug, thiserror::Error)]
 pub enum EngineError {
@@ -43,6 +50,19 @@ enum Command {
     ClearHistory,
     LoadPreferences,
     SetPreferences(Preferences),
+    ResolveConflict {
+        task_id: TaskId,
+        entry_id: EntryId,
+        policy: ConflictPolicy,
+        apply_to_all: bool,
+    },
+    RetryFailed(TaskId),
+    ExportReport {
+        task_id: TaskId,
+        path: PathBuf,
+        format: ReportFormat,
+        only_failed: bool,
+    },
     Pause(TaskId),
     Resume(TaskId),
     Stop(TaskId),
@@ -64,6 +84,19 @@ enum Internal {
     EntryUpdated {
         task_id: TaskId,
         entry: EntrySnapshot,
+    },
+    ConflictRequested {
+        task_id: TaskId,
+        entry_id: EntryId,
+        incoming: ConflictFile,
+        existing: ConflictFile,
+        reply: Sender<ConflictPolicy>,
+    },
+    EntryDestRenamed {
+        task_id: TaskId,
+        entry_id: EntryId,
+        target_id: TargetId,
+        dest_path: PathBuf,
     },
     Progress {
         task_id: TaskId,
@@ -88,6 +121,8 @@ struct TaskControl {
     start_requested: bool,
     skip_target: Arc<AtomicI64>,
     current_entry: Arc<AtomicI64>,
+    conflict_policy: Arc<Mutex<ConflictPolicy>>,
+    conflict_lock: Arc<Mutex<()>>,
 }
 
 pub struct EngineHandle {
@@ -123,6 +158,46 @@ impl EngineHandle {
     pub fn cancel_task(&self, id: TaskId) -> Result<(), EngineError> {
         self.commands
             .send(Command::CancelTask(id))
+            .map_err(|_| EngineError::Stopped)
+    }
+
+    pub fn resolve_conflict(
+        &self,
+        task_id: TaskId,
+        entry_id: EntryId,
+        policy: ConflictPolicy,
+        apply_to_all: bool,
+    ) -> Result<(), EngineError> {
+        self.commands
+            .send(Command::ResolveConflict {
+                task_id,
+                entry_id,
+                policy,
+                apply_to_all,
+            })
+            .map_err(|_| EngineError::Stopped)
+    }
+
+    pub fn retry_failed(&self, id: TaskId) -> Result<(), EngineError> {
+        self.commands
+            .send(Command::RetryFailed(id))
+            .map_err(|_| EngineError::Stopped)
+    }
+
+    pub fn export_report(
+        &self,
+        task_id: TaskId,
+        path: PathBuf,
+        format: ReportFormat,
+        only_failed: bool,
+    ) -> Result<(), EngineError> {
+        self.commands
+            .send(Command::ExportReport {
+                task_id,
+                path,
+                format,
+                only_failed,
+            })
             .map_err(|_| EngineError::Stopped)
     }
 
@@ -227,6 +302,7 @@ pub fn spawn(store: Store, _platform: Arc<dyn PlatformOps>) -> Result<EngineHand
                 internal_rx,
                 tasks: HashMap::new(),
                 runners: HashMap::new(),
+                conflicts: HashMap::new(),
                 active: None,
                 scanning: None,
                 shutting_down: false,
@@ -249,6 +325,7 @@ struct Engine {
     internal_rx: Receiver<Internal>,
     tasks: HashMap<TaskId, TaskControl>,
     runners: HashMap<TaskId, JoinHandle<()>>,
+    conflicts: HashMap<EntryId, Sender<ConflictPolicy>>,
     active: Option<TaskId>,
     scanning: Option<TaskId>,
     shutting_down: bool,
@@ -261,6 +338,7 @@ impl Engine {
                 recv(self.commands) -> message => match message {
                     Ok(Command::Shutdown) => {
                         self.shutting_down = true;
+                        self.conflicts.clear();
                         let active = self.active;
                         let scanning = self.scanning;
                         for control in self.tasks.values() {
@@ -324,6 +402,19 @@ impl Engine {
             Command::ClearHistory => self.clear_history(),
             Command::LoadPreferences => self.load_preferences(),
             Command::SetPreferences(preferences) => self.set_preferences(preferences),
+            Command::ResolveConflict {
+                task_id,
+                entry_id,
+                policy,
+                apply_to_all,
+            } => self.resolve_conflict(task_id, entry_id, policy, apply_to_all),
+            Command::RetryFailed(id) => self.retry_failed(id),
+            Command::ExportReport {
+                task_id,
+                path,
+                format,
+                only_failed,
+            } => self.export_report(task_id, path, format, only_failed),
             Command::Recover => self.recover(),
             Command::Pause(id) => self.pause_task(id),
             Command::Resume(id) => self.resume_task(id),
@@ -355,6 +446,8 @@ impl Engine {
                 start_requested: false,
                 skip_target: Arc::new(AtomicI64::new(-1)),
                 current_entry: Arc::new(AtomicI64::new(-1)),
+                conflict_policy: Arc::new(Mutex::new(task.options.collision_policy)),
+                conflict_lock: Arc::new(Mutex::new(())),
             },
         );
         self.emit(EngineEvent::TaskCreated {
@@ -388,6 +481,15 @@ impl Engine {
             || self.scanning.is_some()
             || self.store.has_paused_tasks().unwrap_or(false)
         {
+            return;
+        }
+        let has_entries = self
+            .store
+            .entries(task_id)
+            .map(|entries| !entries.is_empty())
+            .unwrap_or(false);
+        if has_entries {
+            self.start_runner(task_id);
             return;
         }
         let task = match self.store.task(task_id) {
@@ -523,6 +625,8 @@ impl Engine {
                         start_requested: false,
                         skip_target: Arc::new(AtomicI64::new(-1)),
                         current_entry: Arc::new(AtomicI64::new(-1)),
+                        conflict_policy: Arc::new(Mutex::new(task.options.collision_policy)),
+                        conflict_lock: Arc::new(Mutex::new(())),
                     },
                 );
             }
@@ -588,6 +692,88 @@ impl Engine {
         }
     }
 
+    fn resolve_conflict(
+        &mut self,
+        task_id: TaskId,
+        entry_id: EntryId,
+        policy: ConflictPolicy,
+        apply_to_all: bool,
+    ) {
+        let Some(reply) = self.conflicts.remove(&entry_id) else {
+            return;
+        };
+        let effective = if apply_to_all {
+            if let Some(control) = self.tasks.get(&task_id) {
+                *control.conflict_policy.lock().unwrap() = policy;
+            }
+            if let Ok(mut task) = self.store.task(task_id) {
+                task.options.collision_policy = policy;
+                let _ = self.store.set_task_options(task_id, &task.options);
+            }
+            policy
+        } else {
+            policy
+        };
+        let _ = reply.send(effective);
+    }
+
+    fn retry_failed(&mut self, task_id: TaskId) {
+        let Ok(task) = self.store.task(task_id) else {
+            return;
+        };
+        if !task.state.is_terminal() {
+            return;
+        }
+        let changed = self.store.retry_failed(task_id).unwrap_or(0);
+        if changed == 0 {
+            return;
+        }
+        let _ = self.store.set_task_state(task_id, TaskState::Queued);
+        let _ = self.store.set_task_error(task_id, None);
+        let targets = self.store.targets(task_id).unwrap_or_default();
+        self.tasks.insert(
+            task_id,
+            TaskControl {
+                control: CopyControl::default(),
+                targets,
+                start_requested: false,
+                skip_target: Arc::new(AtomicI64::new(-1)),
+                current_entry: Arc::new(AtomicI64::new(-1)),
+                conflict_policy: Arc::new(Mutex::new(task.options.collision_policy)),
+                conflict_lock: Arc::new(Mutex::new(())),
+            },
+        );
+        self.emit(EngineEvent::TaskStateChanged {
+            task_id,
+            state: TaskState::Queued,
+        });
+        self.emit_task_list();
+        self.start_next();
+    }
+
+    fn export_report(
+        &mut self,
+        task_id: TaskId,
+        path: PathBuf,
+        format: ReportFormat,
+        only_failed: bool,
+    ) {
+        let Ok(task) = self.store.task(task_id) else {
+            return;
+        };
+        let entries = self.store.entries(task_id).unwrap_or_default();
+        match write_report(&path, &task, &entries, format, only_failed) {
+            Ok(()) => self.emit(EngineEvent::LogLine {
+                task_id,
+                line: format!("report written to {}", path.display()),
+            }),
+            Err(error) => self.emit(EngineEvent::LogLine {
+                task_id,
+                line: format!("could not write report: {error}"),
+            }),
+        }
+    }
+
     fn cancel_task(&mut self, task_id: TaskId) {
         if self.active == Some(task_id) {
             self.stop_task(task_id);
@@ -614,6 +800,7 @@ impl Engine {
     }
 
     fn stop_task(&mut self, task_id: TaskId) {
+        self.conflicts.clear();
         let state = self.store.task(task_id).map(|task| task.state).ok();
         match state {
             Some(TaskState::Scanning) => {
@@ -669,6 +856,8 @@ impl Engine {
         let copy_control = control.control.clone();
         let skip_target = control.skip_target.clone();
         let current_entry = control.current_entry.clone();
+        let conflict_policy = control.conflict_policy.clone();
+        let conflict_lock = control.conflict_lock.clone();
         let tx = self.internal_tx.clone();
         if let Some(control) = self.tasks.get_mut(&task_id) {
             control.start_requested = false;
@@ -687,6 +876,8 @@ impl Engine {
                 copy_control,
                 skip_target,
                 current_entry,
+                conflict_policy,
+                conflict_lock,
                 tx,
             )
         });
@@ -742,6 +933,58 @@ impl Engine {
                 self.emit(EngineEvent::EntryUpdated {
                     task_id,
                     entry: snapshot,
+                });
+            }
+            Internal::ConflictRequested {
+                task_id,
+                entry_id,
+                incoming,
+                existing,
+                reply,
+            } => {
+                let cancel_requested = self
+                    .tasks
+                    .get(&task_id)
+                    .map(|control| control.control.cancel.is_cancelled())
+                    .unwrap_or(true);
+                let state_cancelled = self
+                    .store
+                    .task(task_id)
+                    .map(|task| {
+                        matches!(
+                            task.state,
+                            TaskState::Stopping
+                                | TaskState::Cancelled
+                                | TaskState::Done
+                                | TaskState::Failed
+                        )
+                    })
+                    .unwrap_or(true);
+                if cancel_requested || state_cancelled {
+                    let _ = reply.send(ConflictPolicy::Skip);
+                    return;
+                }
+                self.conflicts.insert(entry_id, reply);
+                self.emit(EngineEvent::ConflictRequested {
+                    task_id,
+                    entry_id,
+                    incoming,
+                    existing,
+                });
+            }
+            Internal::EntryDestRenamed {
+                task_id,
+                entry_id,
+                target_id,
+                dest_path,
+            } => {
+                let _ = self
+                    .store
+                    .set_target_dest_path(entry_id, target_id, &dest_path);
+                self.emit(EngineEvent::EntryDestRenamed {
+                    task_id,
+                    entry_id,
+                    dest_path,
                 });
             }
             Internal::Progress {
@@ -903,6 +1146,17 @@ fn now_ms() -> i64 {
         .unwrap_or(0)
 }
 
+fn file_meta(metadata: &fs::Metadata) -> FileMeta {
+    FileMeta {
+        size: metadata.len(),
+        modified_ms: metadata
+            .modified()
+            .ok()
+            .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
+            .map(|duration| duration.as_millis() as i64),
+    }
+}
+
 fn snapshot_of(entry: &StoredEntry) -> EntrySnapshot {
     EntrySnapshot {
         id: entry.id,
@@ -938,6 +1192,7 @@ fn updated_snapshot(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn run_entries(
     task_id: TaskId,
     task: TaskRecord,
@@ -945,6 +1200,8 @@ fn run_entries(
     control: CopyControl,
     skip_target: Arc<AtomicI64>,
     current_entry: Arc<AtomicI64>,
+    conflict_policy: Arc<Mutex<ConflictPolicy>>,
+    conflict_lock: Arc<Mutex<()>>,
     tx: Sender<Internal>,
 ) {
     let mut failed = 0u32;
@@ -1070,6 +1327,8 @@ fn run_entries(
         let worker_failed = files_failed.clone();
         let worker_tx = tx.clone();
         let worker_root = target_root.clone();
+        let worker_policy = conflict_policy.clone();
+        let worker_conflict_lock = conflict_lock.clone();
         workers.push(thread::spawn(move || {
             while let Ok(entry) = receiver.recv() {
                 if worker_control.cancel.is_cancelled() {
@@ -1081,11 +1340,120 @@ fn run_entries(
                     worker_failed.fetch_add(1, Ordering::Relaxed);
                     continue;
                 };
+                let mut destination = destination;
                 worker_current.store(entry.id, Ordering::Relaxed);
                 let _ = worker_tx.send(Internal::EntryUpdated {
                     task_id,
                     entry: updated_snapshot(&entry, EntryStatus::Writing, None, None, None),
                 });
+                if destination.exists() {
+                    let target_meta = fs::metadata(&destination)
+                        .map(|metadata| file_meta(&metadata))
+                        .unwrap_or(FileMeta {
+                            size: 0,
+                            modified_ms: None,
+                        });
+                    let source_meta = FileMeta {
+                        size: entry.size,
+                        modified_ms: entry.mtime_ms,
+                    };
+                    let mut policy = *worker_policy.lock().unwrap();
+                    let _conflict_guard = if policy == ConflictPolicy::Ask {
+                        Some(worker_conflict_lock.lock().unwrap())
+                    } else {
+                        None
+                    };
+                    if _conflict_guard.is_some() {
+                        policy = *worker_policy.lock().unwrap();
+                    }
+                    if policy == ConflictPolicy::Ask {
+                        let (reply_tx, reply_rx) = bounded(1);
+                        let _ = worker_tx.send(Internal::ConflictRequested {
+                            task_id,
+                            entry_id: entry.id,
+                            incoming: ConflictFile {
+                                path: entry.source_path.clone(),
+                                size: source_meta.size,
+                                modified_ms: source_meta.modified_ms,
+                            },
+                            existing: ConflictFile {
+                                path: destination.clone(),
+                                size: target_meta.size,
+                                modified_ms: target_meta.modified_ms,
+                            },
+                            reply: reply_tx,
+                        });
+                        loop {
+                            match reply_rx.recv_timeout(Duration::from_millis(100)) {
+                                Ok(decision) => {
+                                    policy = if decision == ConflictPolicy::Ask {
+                                        ConflictPolicy::Skip
+                                    } else {
+                                        decision
+                                    };
+                                    break;
+                                }
+                                Err(RecvTimeoutError::Timeout) => {
+                                    if worker_control.cancel.is_cancelled() {
+                                        policy = ConflictPolicy::Skip;
+                                        break;
+                                    }
+                                }
+                                Err(RecvTimeoutError::Disconnected) => {
+                                    policy = ConflictPolicy::Skip;
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                    match decide(policy, source_meta, target_meta) {
+                        ConflictDecision::Write => {}
+                        ConflictDecision::Skip | ConflictDecision::Ask => {
+                            worker_current.store(-1, Ordering::Relaxed);
+                            worker_skipped.fetch_add(1, Ordering::Relaxed);
+                            let _ = worker_tx.send(Internal::EntryUpdated {
+                                task_id,
+                                entry: updated_snapshot(
+                                    &entry,
+                                    EntryStatus::Skipped,
+                                    None,
+                                    None,
+                                    None,
+                                ),
+                            });
+                            continue;
+                        }
+                        ConflictDecision::RenameIncoming => {
+                            destination = free_name(&destination);
+                            if let Some(target) = entry.targets.first() {
+                                let _ = worker_tx.send(Internal::EntryDestRenamed {
+                                    task_id,
+                                    entry_id: entry.id,
+                                    target_id: target.target_id,
+                                    dest_path: destination.clone(),
+                                });
+                            }
+                        }
+                        ConflictDecision::RenameTargetThenWrite => {
+                            let renamed = free_name(&destination);
+                            if fs::rename(&destination, &renamed).is_err() {
+                                worker_current.store(-1, Ordering::Relaxed);
+                                worker_failed.fetch_add(1, Ordering::Relaxed);
+                                let _ = worker_tx.send(Internal::EntryUpdated {
+                                    task_id,
+                                    entry: updated_snapshot(
+                                        &entry,
+                                        EntryStatus::Error,
+                                        None,
+                                        None,
+                                        Some("could not rename the existing target".to_string()),
+                                    ),
+                                });
+                                continue;
+                            }
+                        }
+                    }
+                }
                 let result = copy_file(
                     &entry.source_path,
                     &destination,

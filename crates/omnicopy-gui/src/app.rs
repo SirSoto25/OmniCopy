@@ -4,13 +4,14 @@ use crate::theme;
 use iced::widget::{button, checkbox, column, container, progress_bar, row, scrollable, text};
 use iced::{Alignment, Element, Length, Subscription, Task, Theme};
 use omnicopy_core::engine::{
-    EngineEvent, EngineHandle, EntrySnapshot, TaskOutcome, TaskSummary, spawn,
+    ConflictFile, EngineEvent, EngineHandle, EntrySnapshot, TaskOutcome, TaskSummary, spawn,
 };
 use omnicopy_core::model::{
-    EntryId, EntryKind, EntryStatus, HashAlgorithm, NewTask, PathMode, Preferences, TaskId,
-    TaskKind, TaskState, Totals,
+    ConflictPolicy, EntryId, EntryKind, EntryStatus, HashAlgorithm, NewTask, PathMode, Preferences,
+    TaskId, TaskKind, TaskState, Totals,
 };
 use omnicopy_core::platform::SystemPlatform;
+use omnicopy_core::report::ReportFormat;
 use omnicopy_core::store::Store;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -42,8 +43,18 @@ pub enum Message {
     CycleThreads,
     CycleHash,
     CycleHistory,
+    CycleConflict,
+    ResolveConflict {
+        policy: ConflictPolicy,
+        apply_to_all: bool,
+    },
+    RetryFailed,
+    ExportReport,
     SavePreferences,
-    FilesScrolled { offset: f32, viewport_h: f32 },
+    FilesScrolled {
+        offset: f32,
+        viewport_h: f32,
+    },
     RowSelected(EntryId),
 }
 
@@ -70,6 +81,7 @@ pub struct AppState {
     pub selected: Option<TaskId>,
     pub preferences: Preferences,
     pub preferences_draft: Preferences,
+    pub conflict: Option<ConflictView>,
 }
 
 impl Default for AppState {
@@ -87,6 +99,7 @@ impl Default for AppState {
             selected: None,
             preferences: Preferences::default(),
             preferences_draft: Preferences::default(),
+            conflict: None,
         }
     }
 }
@@ -176,6 +189,7 @@ pub struct FileRow {
     pub source_hash: Option<String>,
     pub target_hash: Option<String>,
     pub error: Option<String>,
+    pub dest_path: Option<PathBuf>,
 }
 
 impl From<EntrySnapshot> for FileRow {
@@ -189,7 +203,22 @@ impl From<EntrySnapshot> for FileRow {
             source_hash: entry.source_hash,
             target_hash: entry.target_hash,
             error: entry.error_message,
+            dest_path: None,
         }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct ConflictView {
+    pub task_id: TaskId,
+    pub entry_id: EntryId,
+    pub incoming: ConflictFile,
+    pub existing: ConflictFile,
+}
+
+impl AppState {
+    pub fn resolve_conflict(&mut self, _policy: ConflictPolicy, _apply_to_all: bool) {
+        self.conflict = None;
     }
 }
 
@@ -213,6 +242,11 @@ impl AppState {
                 }
                 if let Some(summary) = self.tasks.iter_mut().find(|task| task.id == task_id) {
                     summary.state = state;
+                }
+                if (state.is_terminal() || state == TaskState::Stopping)
+                    && self.conflict.as_ref().map(|conflict| conflict.task_id) == Some(task_id)
+                {
+                    self.conflict = None;
                 }
             }
             EngineEvent::ScanProgress {
@@ -252,6 +286,18 @@ impl AppState {
                         task.index.insert(row.id, task.files.len());
                         task.files.push(row);
                     }
+                }
+            }
+            EngineEvent::EntryDestRenamed {
+                task_id,
+                entry_id,
+                dest_path,
+            } => {
+                if let Some(task) = self.task.as_mut()
+                    && task.id == task_id
+                    && let Some(&index) = task.index.get(&entry_id)
+                {
+                    task.files[index].dest_path = Some(dest_path);
                 }
             }
             EngineEvent::Progress {
@@ -309,6 +355,19 @@ impl AppState {
                 self.preferences = preferences.clone();
                 self.preferences_draft = preferences;
             }
+            EngineEvent::ConflictRequested {
+                task_id,
+                entry_id,
+                incoming,
+                existing,
+            } => {
+                self.conflict = Some(ConflictView {
+                    task_id,
+                    entry_id,
+                    incoming,
+                    existing,
+                });
+            }
             EngineEvent::LogLine { line, .. } => {
                 self.error = Some(line);
             }
@@ -329,6 +388,9 @@ impl AppState {
                 }
                 if let Some(summary) = self.tasks.iter_mut().find(|task| task.id == task_id) {
                     summary.state = new_state;
+                }
+                if self.conflict.as_ref().map(|conflict| conflict.task_id) == Some(task_id) {
+                    self.conflict = None;
                 }
                 if self.selected == Some(task_id)
                     && self.tasks.iter().any(|task| task.id != task_id)
@@ -406,6 +468,7 @@ impl App {
                 }
             }
             Message::Stop => {
+                state.state.conflict = None;
                 if let (Some(engine), Some(task)) = (&state.engine, &state.state.task) {
                     let _ = engine.stop(task.id);
                 }
@@ -432,6 +495,43 @@ impl App {
                 state.state.preferences_draft.history_days =
                     next_history(state.state.preferences_draft.history_days);
             }
+            Message::CycleConflict => {
+                state.state.preferences_draft.collision_policy =
+                    next_conflict_policy(state.state.preferences_draft.collision_policy);
+            }
+            Message::ResolveConflict {
+                policy,
+                apply_to_all,
+            } => {
+                if let Some(conflict) = &state.state.conflict
+                    && let Some(engine) = &state.engine
+                {
+                    let _ = engine.resolve_conflict(
+                        conflict.task_id,
+                        conflict.entry_id,
+                        policy,
+                        apply_to_all,
+                    );
+                }
+                state.state.conflict = None;
+            }
+            Message::RetryFailed => {
+                if let (Some(engine), Some(task)) = (&state.engine, &state.state.task) {
+                    let _ = engine.retry_failed(task.id);
+                }
+            }
+            Message::ExportReport => {
+                if let Some(task) = &state.state.task
+                    && task.state.is_terminal()
+                    && let Some(path) = rfd::FileDialog::new()
+                        .set_file_name("omnicopy-report.html")
+                        .save_file()
+                    && let Some(engine) = &state.engine
+                {
+                    let format = report_format_for(&path);
+                    let _ = engine.export_report(task.id, path, format, false);
+                }
+            }
             Message::SavePreferences => {
                 state.state.preferences = state.state.preferences_draft.clone();
                 if let Some(engine) = &state.engine {
@@ -457,6 +557,7 @@ impl App {
                 }
             }
             Message::CancelTask(id) => {
+                state.state.conflict = None;
                 if let Some(engine) = &state.engine {
                     let _ = engine.cancel_task(id);
                 }
@@ -516,6 +617,9 @@ impl App {
         if let Some(error) = &state.state.error {
             root = root.push(text(error.clone()).size(12));
         }
+        if let Some(conflict) = &state.state.conflict {
+            root = root.push(conflict_view(conflict));
+        }
         root = root.push(row![sidebar, main].height(Length::Fill));
         root.into()
     }
@@ -544,6 +648,7 @@ fn initial_state() -> AppState {
                 source_hash: None,
                 target_hash: None,
                 error: None,
+                dest_path: None,
             })
             .collect();
         state.task = Some(TaskView {
@@ -661,6 +766,8 @@ fn sidebar_view(state: &AppState) -> Element<'_, Message> {
             Some(state) if state.is_terminal() => {
                 content =
                     content.push(button("Delete selected").on_press(Message::DeleteTask(selected)));
+                content = content.push(button("Retry failed").on_press(Message::RetryFailed));
+                content = content.push(button("Export report").on_press(Message::ExportReport));
             }
             Some(_) => {
                 content =
@@ -791,6 +898,104 @@ fn operation_panel(state: &AppState) -> Element<'_, Message> {
     .into()
 }
 
+fn next_conflict_policy(current: ConflictPolicy) -> ConflictPolicy {
+    match current {
+        ConflictPolicy::Ask => ConflictPolicy::Skip,
+        ConflictPolicy::Skip => ConflictPolicy::Overwrite,
+        ConflictPolicy::Overwrite => ConflictPolicy::KeepBoth,
+        _ => ConflictPolicy::Ask,
+    }
+}
+
+fn conflict_label(policy: ConflictPolicy) -> &'static str {
+    match policy {
+        ConflictPolicy::Ask => "Ask",
+        ConflictPolicy::Overwrite => "Overwrite",
+        ConflictPolicy::Skip => "Skip",
+        ConflictPolicy::KeepBoth => "Keep both",
+        _ => "Advanced",
+    }
+}
+
+fn report_format_for(path: &std::path::Path) -> ReportFormat {
+    match path
+        .extension()
+        .map(|extension| extension.to_string_lossy().to_lowercase())
+        .as_deref()
+    {
+        Some("csv") => ReportFormat::Csv,
+        Some("txt") => ReportFormat::Txt,
+        _ => ReportFormat::Html,
+    }
+}
+
+fn resolve_button(
+    label: &'static str,
+    policy: ConflictPolicy,
+    apply_to_all: bool,
+) -> Element<'static, Message> {
+    button(label)
+        .on_press(Message::ResolveConflict {
+            policy,
+            apply_to_all,
+        })
+        .into()
+}
+
+fn conflict_view(conflict: &ConflictView) -> Element<'_, Message> {
+    column![
+        text("Destination file already exists").size(16),
+        row![
+            text("Incoming").width(80),
+            text(conflict.incoming.path.display().to_string()).width(Length::Fill),
+            text(format_bytes(conflict.incoming.size)),
+        ]
+        .spacing(8),
+        row![
+            text("Existing").width(80),
+            text(conflict.existing.path.display().to_string()).width(Length::Fill),
+            text(format_bytes(conflict.existing.size)),
+        ]
+        .spacing(8),
+        row![
+            resolve_button("Overwrite", ConflictPolicy::Overwrite, false),
+            resolve_button("Overwrite all", ConflictPolicy::Overwrite, true),
+            resolve_button("Skip", ConflictPolicy::Skip, false),
+            resolve_button("Skip all", ConflictPolicy::Skip, true),
+            resolve_button("Keep both", ConflictPolicy::KeepBoth, false),
+        ]
+        .spacing(6),
+        row![
+            resolve_button("Overwrite older", ConflictPolicy::OverwriteOlder, true),
+            resolve_button("Replace smaller", ConflictPolicy::OverwriteSmaller, true),
+            resolve_button(
+                "Replace if size differs",
+                ConflictPolicy::OverwriteDifferentSize,
+                true
+            ),
+        ]
+        .spacing(6),
+        row![
+            resolve_button("Rename incoming", ConflictPolicy::RenameIncoming, true),
+            resolve_button("Rename target", ConflictPolicy::RenameTarget, true),
+            resolve_button(
+                "Rename older target",
+                ConflictPolicy::RenameTargetOlder,
+                true
+            ),
+            resolve_button(
+                "Rename different time",
+                ConflictPolicy::RenameTargetDifferentTime,
+                true
+            ),
+        ]
+        .spacing(6),
+    ]
+    .spacing(8)
+    .padding(12)
+    .into()
+}
+
 fn options_view(state: &AppState) -> Element<'_, Message> {
     let draft = &state.preferences_draft;
     column![
@@ -808,6 +1013,11 @@ fn options_view(state: &AppState) -> Element<'_, Message> {
             history_label(draft.history_days)
         )))
         .on_press(Message::CycleHistory),
+        button(text(format!(
+            "Collision: {}",
+            conflict_label(draft.collision_policy)
+        )))
+        .on_press(Message::CycleConflict),
         button("Save preferences").on_press(Message::SavePreferences),
         text("These defaults apply to new tasks; a running task keeps its options.").size(12),
     ]

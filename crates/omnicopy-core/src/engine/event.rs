@@ -12,9 +12,22 @@ pub struct TaskSummary {
 }
 
 #[derive(Debug, Clone)]
+pub struct ConflictFile {
+    pub path: PathBuf,
+    pub size: u64,
+    pub modified_ms: Option<i64>,
+}
+
+#[derive(Debug, Clone)]
 pub enum EngineEvent {
     TaskList {
         tasks: Vec<TaskSummary>,
+    },
+    ConflictRequested {
+        task_id: TaskId,
+        entry_id: EntryId,
+        incoming: ConflictFile,
+        existing: ConflictFile,
     },
     TaskSelected {
         task_id: TaskId,
@@ -42,6 +55,11 @@ pub enum EngineEvent {
     EntryUpdated {
         task_id: TaskId,
         entry: EntrySnapshot,
+    },
+    EntryDestRenamed {
+        task_id: TaskId,
+        entry_id: EntryId,
+        dest_path: PathBuf,
     },
     Progress {
         task_id: TaskId,

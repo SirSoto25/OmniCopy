@@ -9,8 +9,8 @@ with, endorsed by, or shipped with anything from Code Sector.
 
 ## Status
 
-**M2 — sequential queue, history, restart resume and preferences.** Copy one
-or more source trees into a queue that runs one task at a time, with:
+**M3 — conflicts, retry and reports.** Copy one or more source trees into a
+queue that runs one task at a time, with:
 
 - a cancellable scan and live progress, speed, ETA and file counters;
 - pause, resume, stop and skip;
@@ -24,11 +24,16 @@ or more source trees into a queue that runs one task at a time, with:
 - restart recovery: an interrupted task returns `Paused`, already-copied files
   are skipped, and queued tasks resume in creation order;
 - a task history sidebar with select, delete and clear;
-- global preferences for verify, threads, hash and history retention;
-- a single-instance lock so two windows cannot write the same database.
+- global preferences for verify, threads, hash, collision policy and history
+  retention;
+- a single-instance lock so two windows cannot write the same database;
+- a destination-conflict panel with the 12 documented policies, including
+  apply-to-all and unattended Skip;
+- retry of failed and skipped files without recopying verified ones;
+- HTML, CSV and TXT reports with per-file status, hashes and errors.
 
-The conflict dialog, retry, reports, CLI, compact mode and the remaining tabs
-are on the M3–M6 roadmap. The full 116-feature parity matrix is in
+Device-loss auto-pause, the CLI, compact mode and the remaining tabs are on the
+M4–M6 roadmap. The full 116-feature parity matrix is in
 `replica/features.csv`.
 
 ## Run
@@ -52,8 +57,9 @@ What the automated suite pins: atomic copy and cancel, path-traversal
 rejection, incoming name collisions, all five hashers against known vectors,
 pause/stop/skip, post-copy verification, a 120-file end-to-end tree, and the
 virtualized range math. The manual acceptance checklist is
-[`docs/manual-test-m1.md`](docs/manual-test-m1.md) and
-[`docs/manual-test-m2.md`](docs/manual-test-m2.md).
+[`docs/manual-test-m1.md`](docs/manual-test-m1.md),
+[`docs/manual-test-m2.md`](docs/manual-test-m2.md) and
+[`docs/manual-test-m3.md`](docs/manual-test-m3.md).
 
 ## How it works
 
@@ -70,9 +76,9 @@ virtualized range math. The manual acceptance checklist is
 
 ## Roadmap
 
-- **M0–M2 done:** workspace, CI, store, scanner, threaded engine, iced shell,
-  copy/verify, queue, history, restart resume, preferences, instance lock.
-- **M3:** conflict dialog and all policies, retry, error recovery, reports.
+- **M0–M3 done:** workspace, CI, store, scanner, threaded engine, iced shell,
+  copy/verify, queue, history, restart resume, preferences, instance lock,
+  conflicts, retry, reports.
 - **M4:** test mode, checksum files, CLI.
 - **M5:** target/status/log tabs, compact mode, favorites, on-finish actions.
 - **M6:** packaging and the first public release.

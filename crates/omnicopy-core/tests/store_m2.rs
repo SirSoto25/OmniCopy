@@ -13,6 +13,19 @@ fn task() -> NewTask {
     }
 }
 
+fn draft(name: &str) -> EntryDraft {
+    EntryDraft {
+        source_root: PathBuf::from("/src"),
+        source_path: PathBuf::from("/src").join(name),
+        relative_path: PathBuf::from("src").join(name),
+        kind: EntryKind::File,
+        size: 1,
+        mtime_ms: None,
+        attributes: None,
+        error: None,
+    }
+}
+
 #[test]
 fn preferences_default_and_round_trip() {
     let mut store = Store::open_in_memory().unwrap();
@@ -27,6 +40,7 @@ fn preferences_default_and_round_trip() {
         threads: 8,
         algorithm: HashAlgorithm::Blake3,
         history_days: 0,
+        collision_policy: ConflictPolicy::Skip,
     };
     store.set_preferences(&custom).unwrap();
     assert_eq!(store.preferences().unwrap(), custom);
@@ -114,6 +128,29 @@ fn paused_tasks_are_reported_for_queue_gating() {
 }
 
 #[test]
+fn retry_failed_only_resets_failed_rows() {
+    let mut store = Store::open_in_memory().unwrap();
+    let created = store.create_task(&task()).unwrap();
+    let entries = vec![draft("a.txt"), draft("b.txt")];
+    store
+        .insert_entries(created.id, &created.targets, &entries)
+        .unwrap();
+    let loaded = store.entries(created.id).unwrap();
+    store
+        .set_entry_status(loaded[0].id, EntryStatus::Copied, None)
+        .unwrap();
+    store
+        .set_entry_status(loaded[1].id, EntryStatus::Error, Some("boom"))
+        .unwrap();
+
+    assert_eq!(store.retry_failed(created.id).unwrap(), 1);
+    let reloaded = store.entries(created.id).unwrap();
+    assert_eq!(reloaded[0].status, EntryStatus::Copied);
+    assert_eq!(reloaded[1].status, EntryStatus::Pending);
+    assert!(reloaded[1].error_message.is_none());
+}
+
+#[test]
 fn history_survives_reopen() {
     let dir = tempdir().unwrap();
     let path = dir.path().join("db.sqlite");
@@ -122,6 +159,7 @@ fn history_survives_reopen() {
         threads: 2,
         algorithm: HashAlgorithm::Md5,
         history_days: 1,
+        collision_policy: ConflictPolicy::Skip,
     };
     {
         let mut store = Store::open(&path).unwrap();

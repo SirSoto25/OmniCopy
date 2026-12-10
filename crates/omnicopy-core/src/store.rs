@@ -478,6 +478,19 @@ impl Store {
         Ok(())
     }
 
+    pub fn set_target_dest_path(
+        &mut self,
+        entry_id: EntryId,
+        target_id: TargetId,
+        path: &Path,
+    ) -> Result<(), StoreError> {
+        self.conn.execute(
+            "update file_target_states set dest_path = ?1 where entry_id = ?2 and target_id = ?3",
+            params![path_to_string(path), entry_id, target_id],
+        )?;
+        Ok(())
+    }
+
     pub fn set_target_state(
         &mut self,
         entry_id: EntryId,
@@ -551,6 +564,36 @@ impl Store {
             "insert into preferences (key, value) values ('preferences', ?1)
              on conflict(key) do update set value = excluded.value",
             [value],
+        )?;
+        Ok(())
+    }
+
+    pub fn retry_failed(&mut self, task_id: TaskId) -> Result<usize, StoreError> {
+        let tx = self.conn.transaction()?;
+        let changed = tx.execute(
+            "update file_entries set status = 'pending', error_message = null, attempts = 0
+             where task_id = ?1 and status in ('error','mismatch','skipped')",
+            [task_id],
+        )?;
+        tx.execute(
+            "update file_target_states set status = 'pending', target_hash = null, error_message = null
+             where status in ('error','mismatch','skipped')
+               and entry_id in (select id from file_entries where task_id = ?1)",
+            [task_id],
+        )?;
+        tx.commit()?;
+        Ok(changed)
+    }
+
+    pub fn set_task_options(
+        &mut self,
+        id: TaskId,
+        options: &CopyOptions,
+    ) -> Result<(), StoreError> {
+        let value = serde_json::to_string(options)?;
+        self.conn.execute(
+            "update tasks set options = ?1 where id = ?2",
+            params![value, id],
         )?;
         Ok(())
     }

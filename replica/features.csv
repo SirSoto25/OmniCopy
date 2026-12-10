@@ -7,19 +7,19 @@ Pause and resume an active transfer,transfer,must,yes,no,"P1 cooperative pause p
 Stop a transfer leaving a resumable list,transfer,must,yes,no,"P1; M2 implemented, manual pending"
 Resume remaining files after app restart,transfer,must,yes,no,"P1 persisted file list; M2 implemented, manual pending"
 Skip the current file manually,transfer,must,yes,no,"P1; M1 implemented, manual acceptance pending"
-Retry failed or skipped files after completion,transfer,must,yes,no,P1
+Retry failed or skipped files after completion,transfer,must,yes,no,"P1; M3 implemented, manual pending"
 Sequential queue of operations,queue,must,yes,no,"P1 one active task at a time; M2 implemented, manual pending"
 Add an operation while another is running,queue,must,yes,no,"P1; M2 implemented, manual pending"
 Free space check before writing,transfer,must,yes,no,P1 skipped for same-volume move
 Drag and drop sources into the window,transfer,must,yes,no,P1 OS drop events
 Source and target pickers,transfer,must,yes,no,"P1 native dialogs via rfd; M1 implemented, manual acceptance pending"
 Unicode and long paths,transfer,must,yes,no,P1 Windows extended-length prefix
-Conflict dialog with file comparison,conflicts,must,yes,no,P1 size mtime and type icon; image thumbs P2
+Conflict dialog with file comparison,conflicts,must,yes,no,"P1 size mtime and type icon; image thumbs P2; M3 implemented, manual pending"
 Overwrite,conflicts,must,yes,no,"P1; M1 implemented, manual acceptance pending"
-Overwrite all,conflicts,must,yes,no,P1
+Overwrite all,conflicts,must,yes,no,"P1; M3 implemented, manual pending"
 Skip,conflicts,must,yes,no,P1
-Skip all,conflicts,must,yes,no,P1
-Keep both by renaming the incoming file,conflicts,must,yes,no,P1 name (2).ext
+Skip all,conflicts,must,yes,no,"P1; M3 implemented, manual pending"
+Keep both by renaming the incoming file,conflicts,must,yes,no,"P1 name (2).ext; M3 implemented, manual pending"
 Unattended automatic conflict policy,conflicts,must,yes,no,P1 no dialogs
 Skip unreadable file and continue,errors,must,yes,no,"P1 never abort the whole task; M1 implemented, manual acceptance pending"
 Per-file error message in list and log,errors,must,yes,no,P1 file list shows the error text; Log tab is M2
@@ -47,8 +47,8 @@ Linux support,platform,must,no,no,"P1 new platform not in the original; M1 imple
 Headless CLI with exit codes,cli,must,yes,no,P1 same core as the GUI
 Reorder or cancel queued tasks,queue,should,yes,no,M2: cancel queued; reorder deferred to M3
 Unlimited file list persisted to disk,transfer,should,yes,no,P2 required for huge trees
-Overwrite older smaller or different size policies,conflicts,should,yes,no,P2 apply to all
-Rename all copied or target or older target files,conflicts,should,yes,no,P2
+Overwrite older smaller or different size policies,conflicts,should,yes,no,"P2 apply to all; M3 implemented, manual pending"
+Rename all copied or target or older target files,conflicts,should,yes,no,"P2; M3 implemented, manual pending"
 Wait for device or network reconnect,errors,should,yes,no,P2 retry with backoff
 Configurable retry count per file,errors,should,yes,no,P2 zero means unlimited
 Verify against a checksum file,verification,should,yes,no,P2
@@ -73,9 +73,9 @@ Status tab with per-file progress and summary,ui,should,yes,no,P2
 Log tab with speed graph runs and text log,ui,should,yes,no,P2
 Clone and rescan a task,history,should,yes,no,P2
 SQLite-backed history and state,history,should,yes,no,"P2 rusqlite bundled; M2 implemented, manual pending"
-Export HTML CSV and TXT reports,reports,should,yes,no,P2
-Export to source target or Documents,reports,should,yes,no,P2
-Report only failed or skipped items,reports,should,yes,no,P2
+Export HTML CSV and TXT reports,reports,should,yes,no,"P2; M3 implemented, manual pending"
+Export to source target or Documents,reports,should,yes,no,"P2; M3 implemented, manual pending"
+Report only failed or skipped items,reports,should,yes,no,"P2; M3 implemented, manual pending"
 Built-in temp-file ignore list,ignore,should,yes,no,P2 Thumbs.db DS_Store tmp
 Custom ignore lists by name extension or folder,ignore,should,yes,no,P2
 CLI switches for skip overwrite rename and close,cli,should,yes,no,P2
