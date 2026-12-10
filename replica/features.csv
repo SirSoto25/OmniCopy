@@ -27,8 +27,8 @@ Scan errors for unreadable folders,errors,must,yes,no,"P1; M1 implemented, manua
 Verify after copy,verification,must,yes,no,"P1 second read of target; M1 implemented, manual acceptance pending"
 Hash computed on the fly during copy,verification,must,yes,no,"P1 single read pass; M1 implemented, manual acceptance pending"
 CRC32 MD5 SHA1 SHA256 and BLAKE3 algorithms,verification,must,yes,no,"P1 trait based hasher; M1 implemented, manual acceptance pending"
-Test mode reads source and checks integrity,verification,must,yes,no,P1 no target
-Save a checksum file,verification,must,yes,no,P1 md5 sha256 blake3 formats
+Test mode reads source and checks integrity,verification,must,yes,no,"P1 no target; M4 implemented, manual pending"
+Save a checksum file,verification,must,yes,no,"P1 md5 sha256 blake3 formats; M4 implemented, manual pending"
 Source and target hash columns in the list,verification,must,yes,no,"P1; M1 implemented, manual acceptance pending"
 Preserve timestamps,metadata,must,yes,no,"P1 filetime crate; M1 implemented, manual acceptance pending"
 Main window with sidebar and operation panel,ui,must,yes,no,"P1 iced; M1 implemented, manual acceptance pending"
@@ -44,16 +44,16 @@ Multi-threaded copy engine,performance,must,yes,no,"P1 N readers and N writers; 
 Adaptive ETA and live speed graph,performance,must,yes,no,P1 ring buffer
 Windows 10 and 11 support,platform,must,yes,no,P1 CI build no shell extension yet
 Linux support,platform,must,no,no,"P1 new platform not in the original; M1 implemented, manual acceptance pending"
-Headless CLI with exit codes,cli,must,yes,no,P1 same core as the GUI
+Headless CLI with exit codes,cli,must,yes,no,"P1 same core as the GUI; M4 implemented, manual pending"
 Reorder or cancel queued tasks,queue,should,yes,no,M2: cancel queued; reorder deferred to M3
 Unlimited file list persisted to disk,transfer,should,yes,no,P2 required for huge trees
 Overwrite older smaller or different size policies,conflicts,should,yes,no,"P2 apply to all; M3 implemented, manual pending"
 Rename all copied or target or older target files,conflicts,should,yes,no,"P2; M3 implemented, manual pending"
 Wait for device or network reconnect,errors,should,yes,no,P2 retry with backoff
 Configurable retry count per file,errors,should,yes,no,P2 zero means unlimited
-Verify against a checksum file,verification,should,yes,no,P2
-Verify a file against a hash in the clipboard,verification,should,yes,no,P2
-Re-verify a destination later from history,verification,should,yes,no,P2 uses stored source hashes
+Verify against a checksum file,verification,should,yes,no,"P2; M4 implemented, manual pending"
+Verify a file against a hash in the clipboard,verification,should,yes,no,"P2; M4 implemented, manual pending"
+Re-verify a destination later from history,verification,should,yes,no,"P2 uses stored source hashes; M4 implemented, manual pending"
 Preserve file attributes,metadata,should,yes,no,P2
 Copy only the folder structure,metadata,should,yes,no,P2
 Copy to multiple targets at once,metadata,should,yes,no,P2 Pro feature in the original
@@ -78,8 +78,8 @@ Export to source target or Documents,reports,should,yes,no,"P2; M3 implemented, 
 Report only failed or skipped items,reports,should,yes,no,"P2; M3 implemented, manual pending"
 Built-in temp-file ignore list,ignore,should,yes,no,P2 Thumbs.db DS_Store tmp
 Custom ignore lists by name extension or folder,ignore,should,yes,no,P2
-CLI switches for skip overwrite rename and close,cli,should,yes,no,P2
-Import a text file list,cli,should,yes,no,P2 one absolute path per line
+CLI switches for skip overwrite rename and close,cli,should,yes,no,"P2; M4 implemented, manual pending"
+Import a text file list,cli,should,yes,no,"P2 one absolute path per line; M4 implemented, manual pending"
 Desktop notifications on completion,integration,should,yes,no,P2
 Linux file manager actions,integration,should,no,no,P3 new platform not in the original
 Portable mode using config next to the binary,platform,should,yes,no,P2

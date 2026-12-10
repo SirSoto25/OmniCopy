@@ -433,6 +433,32 @@ impl Store {
         Ok(())
     }
 
+    pub fn set_checksum_file(
+        &mut self,
+        task_id: TaskId,
+        algorithm: HashAlgorithm,
+        path: &Path,
+    ) -> Result<(), StoreError> {
+        self.conn.execute(
+            "insert into checksum_files (task_id, algorithm, path, created_at) values (?1, ?2, ?3, ?4)",
+            params![
+                task_id,
+                algorithm.as_str(),
+                path_to_string(path),
+                now_ms()
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn set_task_kind(&mut self, id: TaskId, kind: TaskKind) -> Result<(), StoreError> {
+        self.conn.execute(
+            "update tasks set kind = ?1 where id = ?2",
+            params![kind.as_str(), id],
+        )?;
+        Ok(())
+    }
+
     pub fn set_task_error(&mut self, id: TaskId, error: Option<&str>) -> Result<(), StoreError> {
         self.conn.execute(
             "update tasks set error = ?1 where id = ?2",
@@ -512,6 +538,15 @@ impl Store {
         self.conn.execute(
             "delete from tasks where id = ?1 and state in ('done','failed','cancelled')",
             [id],
+        )?;
+        Ok(())
+    }
+
+    pub fn reset_verify_entries(&mut self, task_id: TaskId) -> Result<(), StoreError> {
+        self.conn.execute(
+            "update file_entries set status = 'pending'
+             where task_id = ?1 and kind = 'file'",
+            [task_id],
         )?;
         Ok(())
     }

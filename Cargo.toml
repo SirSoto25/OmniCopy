@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/omnicopy-core", "crates/omnicopy-gui"]
+members = ["crates/omnicopy-core", "crates/omnicopy-gui", "crates/omnicopy-cli"]
 
 [workspace.package]
 version = "0.1.0"

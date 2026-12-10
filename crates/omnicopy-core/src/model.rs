@@ -64,6 +64,13 @@ impl TaskState {
 }
 
 impl EntryStatus {
+    pub fn needs_work(self) -> bool {
+        matches!(
+            self,
+            Self::Pending | Self::Reading | Self::Writing | Self::Copied | Self::Tested
+        )
+    }
+
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Pending => "pending",
@@ -307,6 +314,18 @@ impl Default for Preferences {
             algorithm: HashAlgorithm::Sha256,
             history_days: 7,
             collision_policy: ConflictPolicy::Ask,
+        }
+    }
+}
+
+impl HashAlgorithm {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Crc32 => "crc32",
+            Self::Md5 => "md5",
+            Self::Sha1 => "sha1",
+            Self::Sha256 => "sha256",
+            Self::Blake3 => "blake3",
         }
     }
 }
