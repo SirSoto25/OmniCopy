@@ -38,8 +38,8 @@ a queue that runs one task at a time, with:
 - atomic no-replace renames, multi-target copy/move with per-target state,
   on-finish actions, favorites and the Target/Status/Log tabs.
 
-Device-loss auto-pause, move, compact mode and the remaining tabs are on the
-M5–M6 roadmap. The full 116-feature parity matrix is in
+Device-loss auto-pause, ignore lists, clone/rescan, compact-mode polish and the
+Explorer shell extension are on the M6–M7 roadmap. The full 116-feature parity matrix is in
 `replica/features.csv`.
 
 ## Run
@@ -99,9 +99,8 @@ virtualized range math. The manual acceptance checklist is
 - **M0–M5 done:** workspace, CI, store, scanner, threaded engine, iced shell,
   copy/verify, queue, history, restart resume, preferences, instance lock,
   conflicts, retry, reports, test mode, checksum files, CLI, multi-target,
-  on-finish, favorites, tabs.
-- **M5:** target/status/log tabs, compact mode, favorites, on-finish actions.
-- **M6:** packaging and the first public release.
+  on-finish, favorites, Target/Status/Log tabs.
+- **M6:** compact mode polish, packaging and the first public release.
 - **M7:** Windows shell integration, VSS/ADS/ACL, tray. LocalSend is explicitly
   out of scope.
 

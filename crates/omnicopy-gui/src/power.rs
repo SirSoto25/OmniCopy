@@ -31,6 +31,28 @@ pub fn run(action: OnFinish) -> Result<(), String> {
     }
 }
 
+pub fn run_async(action: OnFinish) -> std::sync::mpsc::Receiver<Result<(), String>> {
+    let (sender, receiver) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = sender.send(run(action));
+    });
+    receiver
+}
+
+pub fn check_available(action: OnFinish) -> Result<(), String> {
+    match action {
+        OnFinish::KeepOpen | OnFinish::CloseApp => Ok(()),
+        OnFinish::Shutdown => Ok(()),
+        OnFinish::Sleep | OnFinish::Hibernate => {
+            if cfg!(target_os = "linux") {
+                Ok(())
+            } else {
+                Err("power actions are not implemented on this platform".to_string())
+            }
+        }
+    }
+}
+
 fn run_command(name: &str, args: &[&str]) -> Result<(), String> {
     let status = Command::new(name)
         .args(args)

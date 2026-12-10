@@ -1532,9 +1532,20 @@ impl Engine {
             })
             .collect();
         self.emit(EngineEvent::TaskList { tasks });
+        self.emit_queue_state();
+    }
+
+    fn emit_queue_state(&self) {
+        let busy = self.active.is_some()
+            || self.scanning.is_some()
+            || self.store.has_queued_tasks().unwrap_or(false);
+        self.emit(EngineEvent::QueueIdle { idle: !busy });
     }
 
     fn emit(&self, event: EngineEvent) {
+        if std::env::var_os("OMNICOPY_DEBUG_EVENTS").is_some() {
+            eprintln!("{event:?}");
+        }
         let _ = self.events.send(event);
     }
 }
@@ -1732,11 +1743,7 @@ fn run_verify(
             });
             return;
         }
-        let Some(destination) = entry.targets.first().map(|target| target.dest_path.clone()) else {
-            failed += 1;
-            continue;
-        };
-        let Some(expected) = entry.source_hash.as_deref() else {
+        let Some(expected) = entry.source_hash.clone() else {
             failed += 1;
             let _ = tx.send(Internal::EntryUpdated {
                 task_id,
@@ -1750,46 +1757,82 @@ fn run_verify(
             });
             continue;
         };
-        match verify_file(&destination, expected, algorithm, &control.cancel) {
-            Ok(true) => {
-                let _ = tx.send(Internal::EntryUpdated {
-                    task_id,
-                    entry: updated_snapshot(
-                        entry,
-                        EntryStatus::Verified,
-                        Some(expected.to_string()),
-                        Some(expected.to_string()),
-                        None,
-                    ),
-                });
-            }
-            Ok(false) => {
-                failed += 1;
-                let _ = tx.send(Internal::EntryUpdated {
-                    task_id,
-                    entry: updated_snapshot(
-                        entry,
-                        EntryStatus::Mismatch,
-                        Some(expected.to_string()),
-                        None,
-                        Some("hash mismatch".to_string()),
-                    ),
-                });
-            }
-            Err(error) => {
-                failed += 1;
-                let _ = tx.send(Internal::EntryUpdated {
-                    task_id,
-                    entry: updated_snapshot(
-                        entry,
-                        EntryStatus::Error,
-                        None,
-                        None,
-                        Some(error.to_string()),
-                    ),
-                });
+        let mut target_results = Vec::new();
+        for target in &entry.targets {
+            match verify_file(&target.dest_path, &expected, algorithm, &control.cancel) {
+                Ok(true) => target_results.push(TargetResult {
+                    target_id: target.target_id,
+                    dest_path: target.dest_path.clone(),
+                    status: EntryStatus::Verified,
+                    hash: Some(expected.clone()),
+                    error: None,
+                }),
+                Ok(false) => {
+                    let actual =
+                        hash_file(&target.dest_path, algorithm, &control.cancel, |_| {}).ok();
+                    target_results.push(TargetResult {
+                        target_id: target.target_id,
+                        dest_path: target.dest_path.clone(),
+                        status: EntryStatus::Mismatch,
+                        hash: actual,
+                        error: Some("hash mismatch".to_string()),
+                    });
+                }
+                Err(error) => target_results.push(TargetResult {
+                    target_id: target.target_id,
+                    dest_path: target.dest_path.clone(),
+                    status: EntryStatus::Error,
+                    hash: None,
+                    error: Some(error.to_string()),
+                }),
             }
         }
+        if target_results.is_empty() {
+            failed += 1;
+            continue;
+        }
+        let verified = target_results
+            .iter()
+            .filter(|result| result.status == EntryStatus::Verified)
+            .count();
+        let status = if verified == target_results.len() {
+            EntryStatus::Verified
+        } else if verified > 0 {
+            EntryStatus::Partial
+        } else if target_results
+            .iter()
+            .any(|result| result.status == EntryStatus::Mismatch)
+        {
+            EntryStatus::Mismatch
+        } else {
+            EntryStatus::Error
+        };
+        if status != EntryStatus::Verified {
+            failed += 1;
+        }
+        let mut snapshot = updated_snapshot(
+            entry,
+            status,
+            Some(expected),
+            target_results.iter().find_map(|result| result.hash.clone()),
+            target_results
+                .iter()
+                .find_map(|result| result.error.clone()),
+        );
+        snapshot.targets = target_results
+            .iter()
+            .map(|result| TargetSnapshot {
+                target_id: result.target_id,
+                dest_path: result.dest_path.clone(),
+                status: result.status,
+                target_hash: result.hash.clone(),
+                error_message: result.error.clone(),
+            })
+            .collect();
+        let _ = tx.send(Internal::EntryUpdated {
+            task_id,
+            entry: snapshot,
+        });
     }
     let outcome = if failed > 0 {
         TaskOutcome::CompletedWithErrors
@@ -1884,31 +1927,57 @@ fn run_entries(
             failed += 1;
             continue;
         }
-        let Some(destination) = entry.targets.first().map(|target| target.dest_path.clone()) else {
-            failed += 1;
-            continue;
-        };
-        match fs::create_dir_all(&destination) {
-            Ok(()) => {
-                let _ = tx.send(Internal::EntryUpdated {
-                    task_id,
-                    entry: updated_snapshot(entry, EntryStatus::Copied, None, None, None),
-                });
-            }
-            Err(error) => {
-                failed += 1;
-                let _ = tx.send(Internal::EntryUpdated {
-                    task_id,
-                    entry: updated_snapshot(
-                        entry,
-                        EntryStatus::Error,
-                        None,
-                        None,
-                        Some(error.to_string()),
-                    ),
-                });
+        let mut dir_results = Vec::new();
+        for target in &entry.targets {
+            match fs::create_dir_all(&target.dest_path) {
+                Ok(()) => dir_results.push(TargetResult {
+                    target_id: target.target_id,
+                    dest_path: target.dest_path.clone(),
+                    status: EntryStatus::Copied,
+                    hash: None,
+                    error: None,
+                }),
+                Err(error) => {
+                    failed += 1;
+                    dir_results.push(TargetResult {
+                        target_id: target.target_id,
+                        dest_path: target.dest_path.clone(),
+                        status: EntryStatus::Error,
+                        hash: None,
+                        error: Some(error.to_string()),
+                    });
+                }
             }
         }
+        let dir_ok = dir_results
+            .iter()
+            .all(|result| result.status == EntryStatus::Copied);
+        let dir_status = if dir_ok {
+            EntryStatus::Copied
+        } else if dir_results
+            .iter()
+            .any(|result| result.status == EntryStatus::Copied)
+        {
+            EntryStatus::Partial
+        } else {
+            EntryStatus::Error
+        };
+        let dir_error = dir_results.iter().find_map(|result| result.error.clone());
+        let mut snapshot = updated_snapshot(entry, dir_status, None, None, dir_error);
+        snapshot.targets = dir_results
+            .iter()
+            .map(|result| TargetSnapshot {
+                target_id: result.target_id,
+                dest_path: result.dest_path.clone(),
+                status: result.status,
+                target_hash: None,
+                error_message: result.error.clone(),
+            })
+            .collect();
+        let _ = tx.send(Internal::EntryUpdated {
+            task_id,
+            entry: snapshot,
+        });
     }
 
     let bytes_done = Arc::new(AtomicU64::new(0));
@@ -2176,7 +2245,7 @@ fn run_entries(
                                 target_id: target.target_id,
                                 dest_path: destination,
                                 status,
-                                hash: target_hash,
+                                hash: target_hash.or(Some(outcome.source_hash.clone())),
                                 error,
                             });
                         }
@@ -2230,6 +2299,8 @@ fn run_entries(
                     .count();
                 let status = if good == 0 && bad == 0 {
                     EntryStatus::Skipped
+                } else if bad == 0 && skipped > 0 {
+                    EntryStatus::Partial
                 } else if bad == 0 {
                     if target_results
                         .iter()
@@ -2254,6 +2325,10 @@ fn run_entries(
                         let _ = hash;
                     }
                 }
+                let all_targets_ok = !target_results.is_empty()
+                    && target_results.iter().all(|result| {
+                        matches!(result.status, EntryStatus::Copied | EntryStatus::Verified)
+                    });
                 let first_error = target_results
                     .iter()
                     .find_map(|result| result.error.clone());
@@ -2284,15 +2359,9 @@ fn run_entries(
                 if status == EntryStatus::Verified || status == EntryStatus::Copied {
                     let _ = worker_bytes.fetch_add(entry.size, Ordering::Relaxed);
                 }
-                if task.kind == TaskKind::Move
-                    && status != EntryStatus::Error
-                    && status != EntryStatus::Mismatch
-                    && bad == 0
-                    && skipped == 0
-                {
+                if task.kind == TaskKind::Move && all_targets_ok {
                     let _ = fs::remove_file(&entry.source_path);
                 }
-                let _ = skipped;
                 let _ = worker_skip.compare_exchange(
                     entry.id,
                     -1,

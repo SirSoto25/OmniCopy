@@ -35,6 +35,9 @@ pub enum EngineEvent {
     PreferencesChanged {
         preferences: Preferences,
     },
+    QueueIdle {
+        idle: bool,
+    },
     Targets {
         favorites: Vec<PathBuf>,
         recents: Vec<PathBuf>,

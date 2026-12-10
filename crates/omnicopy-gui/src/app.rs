@@ -100,6 +100,7 @@ pub struct AppState {
     pub favorites: Vec<PathBuf>,
     pub recents: Vec<PathBuf>,
     pub last_outcome: Option<TaskOutcome>,
+    pub queue_idle: bool,
 }
 
 impl Default for AppState {
@@ -119,6 +120,7 @@ impl Default for AppState {
             preferences_draft: Preferences::default(),
             conflict: None,
             test_mode: false,
+            queue_idle: false,
             favorites: Vec::new(),
             recents: Vec::new(),
             last_outcome: None,
@@ -240,17 +242,27 @@ pub struct ConflictView {
     pub existing: ConflictFile,
 }
 
+pub fn next_on_finish(current: OnFinish) -> OnFinish {
+    match current {
+        OnFinish::KeepOpen => OnFinish::CloseApp,
+        OnFinish::CloseApp => OnFinish::Shutdown,
+        OnFinish::Shutdown => OnFinish::Sleep,
+        OnFinish::Sleep => OnFinish::Hibernate,
+        OnFinish::Hibernate => OnFinish::KeepOpen,
+    }
+}
+
 pub fn should_finish(state: &AppState) -> Option<OnFinish> {
-    if state.preferences_draft.on_finish == OnFinish::KeepOpen {
+    if state.preferences.on_finish == OnFinish::KeepOpen {
         return None;
     }
-    if !state.tasks.iter().all(|task| task.state.is_terminal()) {
+    if !state.queue_idle {
         return None;
     }
     if state.last_outcome != Some(TaskOutcome::Success) {
         return None;
     }
-    Some(state.preferences_draft.on_finish)
+    Some(state.preferences.on_finish)
 }
 
 impl AppState {
@@ -404,6 +416,9 @@ impl AppState {
                 self.favorites = favorites;
                 self.recents = recents;
             }
+            EngineEvent::QueueIdle { idle } => {
+                self.queue_idle = idle;
+            }
             EngineEvent::PreferencesChanged { preferences } => {
                 self.verify_after_copy = preferences.verify_after_copy;
                 self.preferences = preferences.clone();
@@ -495,15 +510,12 @@ impl App {
             && let Some(action) = should_finish(&state.state)
         {
             state.finish_acted = true;
-            match crate::power::run(action) {
-                Ok(()) => {
-                    if action == OnFinish::CloseApp {
-                        return iced::exit();
-                    }
-                    return iced::exit();
-                }
-                Err(error) => state.state.error = Some(error),
+            if let Err(error) = crate::power::run(action) {
+                state.state.error = Some(error);
+                state.finish_acted = false;
+                return Task::none();
             }
+            return iced::exit();
         }
         match message {
             Message::Poll => {
@@ -573,9 +585,11 @@ impl App {
                 state.state.target = Some(path);
             }
             Message::AddFavorite(path) => {
+                state.state.favorites.push(path.clone());
                 if let Some(engine) = &state.engine {
                     let _ = engine.add_favorite(path);
                 }
+                state.state.target = None;
             }
             Message::RemoveFavorite(path) => {
                 if let Some(engine) = &state.engine {
@@ -583,14 +597,17 @@ impl App {
                 }
             }
             Message::CycleOnFinish => {
-                state.state.preferences_draft.on_finish =
-                    match state.state.preferences_draft.on_finish {
-                        OnFinish::KeepOpen => OnFinish::CloseApp,
-                        OnFinish::CloseApp => OnFinish::Shutdown,
-                        OnFinish::Shutdown => OnFinish::Sleep,
-                        OnFinish::Sleep => OnFinish::Hibernate,
-                        OnFinish::Hibernate => OnFinish::KeepOpen,
-                    };
+                state.state.preferences_draft.on_finish = match state.state.preferences.on_finish {
+                    OnFinish::KeepOpen => OnFinish::CloseApp,
+                    OnFinish::CloseApp => OnFinish::Shutdown,
+                    OnFinish::Shutdown => OnFinish::Sleep,
+                    OnFinish::Sleep => OnFinish::Hibernate,
+                    OnFinish::Hibernate => OnFinish::KeepOpen,
+                };
+                state.state.preferences.on_finish = state.state.preferences_draft.on_finish;
+                if let Some(engine) = &state.engine {
+                    let _ = engine.set_preferences(state.state.preferences.clone());
+                }
             }
             Message::CycleConflict => {
                 state.state.preferences_draft.collision_policy =

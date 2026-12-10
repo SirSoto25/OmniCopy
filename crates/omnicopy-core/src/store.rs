@@ -717,7 +717,7 @@ impl Store {
     pub fn remove_favorite(&mut self, path: &Path) -> Result<usize, StoreError> {
         let removed = self.conn.execute(
             "delete from favorite_targets where path = ?1",
-            [path_to_string(path)],
+            params![path_to_string(path)],
         )?;
         Ok(removed)
     }
@@ -756,6 +756,15 @@ impl Store {
             .map(|path| path.map(PathBuf::from))
             .collect::<Result<Vec<_>, _>>()?;
         Ok(recents)
+    }
+
+    pub fn has_queued_tasks(&self) -> Result<bool, StoreError> {
+        let count: i64 = self.conn.query_row(
+            "select count(*) from tasks where state in ('queued','scanning','running','paused','stopping')",
+            [],
+            |row| row.get(0),
+        )?;
+        Ok(count > 0)
     }
 
     pub fn has_paused_tasks(&self) -> Result<bool, StoreError> {

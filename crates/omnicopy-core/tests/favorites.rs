@@ -52,3 +52,22 @@ fn favorites_are_sorted_newest_first_and_limited() {
     assert_eq!(recents.len(), 20);
     assert_eq!(recents[0], PathBuf::from("/r24"));
 }
+
+#[test]
+fn removed_favorites_disappear_from_the_engine_list() {
+    let dir = tempdir().unwrap();
+    let engine = spawn(
+        Store::open(&dir.path().join("db.sqlite")).unwrap(),
+        Arc::new(SystemPlatform),
+    )
+    .unwrap();
+    engine.add_favorite("/one".into()).unwrap();
+    let (first, _) = wait_targets(&engine);
+    assert_eq!(first.len(), 1);
+    engine.add_favorite("/two".into()).unwrap();
+    let (favorites, _) = wait_targets(&engine);
+    assert_eq!(favorites.len(), 2);
+    engine.remove_favorite("/one".into()).unwrap();
+    let (favorites, _) = wait_targets(&engine);
+    assert_eq!(favorites, vec![PathBuf::from("/two")]);
+}
