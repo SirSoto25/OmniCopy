@@ -42,6 +42,7 @@ pub struct TaskRecord {
     pub path_mode: PathMode,
     pub totals: Totals,
     pub error: Option<String>,
+    pub created_at: i64,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -80,6 +81,7 @@ struct TaskRow {
     totals_folders: i64,
     totals_bytes: i64,
     error: Option<String>,
+    created_at: i64,
 }
 
 struct JoinedEntry {
@@ -235,7 +237,7 @@ impl Store {
             .conn
             .query_row(
                 "select id, kind, state, source_paths, options, path_mode,
-                        totals_files, totals_folders, totals_bytes, error
+                        totals_files, totals_folders, totals_bytes, error, created_at
                  from tasks where id = ?1",
                 [id],
                 |row| {
@@ -250,6 +252,7 @@ impl Store {
                         totals_folders: row.get(7)?,
                         totals_bytes: row.get(8)?,
                         error: row.get(9)?,
+                        created_at: row.get(10)?,
                     })
                 },
             )
@@ -280,6 +283,7 @@ impl Store {
                 bytes: row.totals_bytes.max(0) as u64,
             },
             error: row.error,
+            created_at: row.created_at,
         })
     }
 
@@ -461,6 +465,82 @@ impl Store {
             "select id from tasks
              where state in ('queued','scanning','running','paused','stopping')
              order by created_at, id",
+        )?;
+        let ids = stmt
+            .query_map([], |row| row.get::<_, TaskId>(0))?
+            .collect::<Result<Vec<_>, _>>()?;
+        ids.into_iter().map(|id| self.task(id)).collect()
+    }
+
+    pub fn preferences(&self) -> Result<Preferences, StoreError> {
+        let value: Option<String> = self
+            .conn
+            .query_row(
+                "select value from preferences where key = 'preferences'",
+                [],
+                |row| row.get(0),
+            )
+            .optional()?;
+        match value {
+            Some(value) => Ok(serde_json::from_str(&value)?),
+            None => Ok(Preferences::default()),
+        }
+    }
+
+    pub fn set_preferences(&mut self, preferences: &Preferences) -> Result<(), StoreError> {
+        let value = serde_json::to_string(preferences)?;
+        self.conn.execute(
+            "insert into preferences (key, value) values ('preferences', ?1)
+             on conflict(key) do update set value = excluded.value",
+            [value],
+        )?;
+        Ok(())
+    }
+
+    pub fn set_history_expiry(
+        &mut self,
+        id: TaskId,
+        expires_at: Option<i64>,
+    ) -> Result<(), StoreError> {
+        self.conn.execute(
+            "update tasks set history_expires_at = ?1 where id = ?2",
+            params![expires_at, id],
+        )?;
+        Ok(())
+    }
+
+    pub fn purge_history(&mut self, now_ms: i64) -> Result<usize, StoreError> {
+        let removed = self.conn.execute(
+            "delete from tasks
+             where history_expires_at is not null
+               and history_expires_at <= ?1
+               and state in ('done','failed','cancelled')",
+            [now_ms],
+        )?;
+        Ok(removed)
+    }
+
+    pub fn clear_history(&mut self) -> Result<usize, StoreError> {
+        let removed = self.conn.execute(
+            "delete from tasks where state in ('done','failed','cancelled')",
+            [],
+        )?;
+        Ok(removed)
+    }
+
+    pub fn all_tasks(&self) -> Result<Vec<TaskRecord>, StoreError> {
+        let mut stmt = self
+            .conn
+            .prepare("select id from tasks order by created_at desc, id desc")?;
+        let ids = stmt
+            .query_map([], |row| row.get::<_, TaskId>(0))?
+            .collect::<Result<Vec<_>, _>>()?;
+        ids.into_iter().map(|id| self.task(id)).collect()
+    }
+
+    pub fn queued_tasks(&self) -> Result<Vec<TaskRecord>, StoreError> {
+        let mut stmt = self.conn.prepare(
+            "select id from tasks where state = 'queued' order by created_at asc, id asc",
         )?;
         let ids = stmt
             .query_map([], |row| row.get::<_, TaskId>(0))?
