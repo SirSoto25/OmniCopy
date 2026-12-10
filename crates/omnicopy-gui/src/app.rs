@@ -47,6 +47,7 @@ pub struct AppState {
     pub file_scroll_y: f32,
     pub error: Option<String>,
     pub verify_after_copy: bool,
+    pub tab: Tab,
 }
 
 impl Default for AppState {
@@ -56,6 +57,7 @@ impl Default for AppState {
             file_scroll_y: 0.0,
             error: None,
             verify_after_copy: true,
+            tab: Tab::FileList,
         }
     }
 }
@@ -206,12 +208,12 @@ impl App {
         match open_engine() {
             Ok(engine) => Self {
                 engine: Some(engine),
-                state: AppState::default(),
+                state: initial_state(),
                 fatal: None,
             },
             Err(error) => Self {
                 engine: None,
-                state: AppState::default(),
+                state: initial_state(),
                 fatal: Some(error),
             },
         }
@@ -257,10 +259,10 @@ impl App {
             Message::FilesScrolled(offset) => {
                 state.state.file_scroll_y = offset;
             }
-            Message::Tab(_)
-            | Message::RowSelected(_)
-            | Message::PickSource
-            | Message::PickTarget => {}
+            Message::Tab(tab) => {
+                state.state.tab = tab;
+            }
+            Message::RowSelected(_) | Message::PickSource | Message::PickTarget => {}
         }
         Task::none()
     }
@@ -279,7 +281,17 @@ impl App {
             .width(240)
             .height(Length::Fill)
             .padding(12);
-        let main = column![tabs(), operation_panel(&state.state)]
+        let content: Element<'_, Message> = match state.state.tab {
+            Tab::FileList => column![
+                operation_panel(&state.state),
+                crate::views::file_list::view(&state.state)
+            ]
+            .spacing(12)
+            .height(Length::Fill)
+            .into(),
+            _ => container(text("This tab lands in M2")).padding(24).into(),
+        };
+        let main = column![tabs(), content]
             .spacing(12)
             .width(Length::Fill)
             .height(Length::Fill)
@@ -300,6 +312,33 @@ impl App {
     pub fn theme(_state: &Self) -> Theme {
         theme::theme()
     }
+}
+
+fn initial_state() -> AppState {
+    let mut state = AppState::default();
+    if let Ok(raw) = std::env::var("OMNICOPY_FAKE_ROWS")
+        && let Ok(count) = raw.parse::<usize>()
+    {
+        let files = (0..count)
+            .map(|index| FileRow {
+                id: index as i64,
+                path: PathBuf::from(format!("fake/file-{index}.bin")),
+                kind: EntryKind::File,
+                size: 1024,
+                status: EntryStatus::Pending,
+                source_hash: None,
+                target_hash: None,
+                error: None,
+            })
+            .collect();
+        state.task = Some(TaskView {
+            id: 0,
+            state: TaskState::Queued,
+            files,
+            ..TaskView::default()
+        });
+    }
+    state
 }
 
 fn open_engine() -> Result<EngineHandle, String> {
