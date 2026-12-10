@@ -1,9 +1,12 @@
 use crate::format::{format_bytes, format_eta, format_speed};
 use crate::theme;
-use iced::widget::{button, column, container, progress_bar, row, text};
-use iced::{Element, Length, Subscription, Task, Theme};
+use iced::widget::{button, checkbox, column, container, progress_bar, row, text};
+use iced::{Alignment, Element, Length, Subscription, Task, Theme};
 use omnicopy_core::engine::{EngineEvent, EngineHandle, EntrySnapshot, TaskOutcome, spawn};
-use omnicopy_core::model::{EntryId, EntryKind, EntryStatus, TaskId, TaskState, Totals};
+use omnicopy_core::model::{
+    CopyOptions, EntryId, EntryKind, EntryStatus, NewTask, PathMode, TaskId, TaskKind, TaskState,
+    Totals,
+};
 use omnicopy_core::platform::SystemPlatform;
 use omnicopy_core::store::Store;
 use std::path::PathBuf;
@@ -14,6 +17,7 @@ pub struct App {
     engine: Option<EngineHandle>,
     pub state: AppState,
     fatal: Option<String>,
+    pending_start: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -48,6 +52,8 @@ pub struct AppState {
     pub error: Option<String>,
     pub verify_after_copy: bool,
     pub tab: Tab,
+    pub source: Option<PathBuf>,
+    pub target: Option<PathBuf>,
 }
 
 impl Default for AppState {
@@ -58,7 +64,45 @@ impl Default for AppState {
             error: None,
             verify_after_copy: true,
             tab: Tab::FileList,
+            source: None,
+            target: None,
         }
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct ControlState {
+    state: TaskState,
+    has_task: bool,
+}
+
+impl ControlState {
+    pub fn new(state: TaskState, has_task: bool) -> Self {
+        Self { state, has_task }
+    }
+
+    pub fn can_start(&self) -> bool {
+        self.has_task && self.state == TaskState::Queued
+    }
+
+    pub fn can_pause(&self) -> bool {
+        self.has_task && self.state == TaskState::Running
+    }
+
+    pub fn can_resume(&self) -> bool {
+        self.has_task && self.state == TaskState::Paused
+    }
+
+    pub fn can_stop(&self) -> bool {
+        self.has_task
+            && matches!(
+                self.state,
+                TaskState::Scanning | TaskState::Running | TaskState::Paused
+            )
+    }
+
+    pub fn can_skip(&self) -> bool {
+        self.has_task && matches!(self.state, TaskState::Running | TaskState::Paused)
     }
 }
 
@@ -139,6 +183,18 @@ impl AppState {
                     task.busy = !state.is_terminal();
                 }
             }
+            EngineEvent::ScanProgress {
+                task_id,
+                files,
+                bytes,
+            } => {
+                if let Some(task) = self.task.as_mut()
+                    && task.id == task_id
+                {
+                    task.totals.files = files;
+                    task.totals.bytes = bytes;
+                }
+            }
             EngineEvent::EntriesLoaded { task_id, entries } => {
                 if let Some(task) = self.task.as_mut()
                     && task.id == task_id
@@ -210,11 +266,13 @@ impl App {
                 engine: Some(engine),
                 state: initial_state(),
                 fatal: None,
+                pending_start: false,
             },
             Err(error) => Self {
                 engine: None,
                 state: initial_state(),
                 fatal: Some(error),
+                pending_start: false,
             },
         }
     }
@@ -226,10 +284,26 @@ impl App {
                     for event in engine.drain_events(256) {
                         state.state.apply_event(event);
                     }
+                    if state.pending_start
+                        && let Some(task) = &state.state.task
+                    {
+                        let _ = engine.start(task.id);
+                        state.pending_start = false;
+                    }
                 }
             }
             Message::Start => {
-                if let (Some(engine), Some(task)) = (&state.engine, &state.state.task) {
+                let needs_new_task = state
+                    .state
+                    .task
+                    .as_ref()
+                    .map(|task| task.state.is_terminal())
+                    .unwrap_or(true);
+                if needs_new_task {
+                    if create_task_from_selection(state) {
+                        state.pending_start = true;
+                    }
+                } else if let (Some(engine), Some(task)) = (&state.engine, &state.state.task) {
                     let _ = engine.start(task.id);
                 }
             }
@@ -262,7 +336,17 @@ impl App {
             Message::Tab(tab) => {
                 state.state.tab = tab;
             }
-            Message::RowSelected(_) | Message::PickSource | Message::PickTarget => {}
+            Message::PickSource => {
+                if let Some(path) = rfd::FileDialog::new().pick_folder() {
+                    state.state.source = Some(path);
+                }
+            }
+            Message::PickTarget => {
+                if let Some(path) = rfd::FileDialog::new().pick_folder() {
+                    state.state.target = Some(path);
+                }
+            }
+            Message::RowSelected(_) => {}
         }
         Task::none()
     }
@@ -298,7 +382,7 @@ impl App {
             .padding(12);
 
         column![
-            title_bar(&state.state),
+            toolbar(&state.state),
             row![sidebar, main].height(Length::Fill)
         ]
         .spacing(0)
@@ -341,6 +425,44 @@ fn initial_state() -> AppState {
     state
 }
 
+fn create_task_from_selection(app: &mut App) -> bool {
+    let Some(engine) = app.engine.as_ref() else {
+        return false;
+    };
+    let (Some(source), Some(target)) = (app.state.source.clone(), app.state.target.clone()) else {
+        return false;
+    };
+    if app
+        .state
+        .task
+        .as_ref()
+        .is_some_and(|task| !task.state.is_terminal())
+    {
+        return false;
+    }
+    let task = NewTask {
+        kind: TaskKind::Copy,
+        sources: vec![source],
+        targets: vec![target],
+        options: CopyOptions {
+            verify_after_copy: app.state.verify_after_copy,
+            ..CopyOptions::default()
+        },
+        path_mode: PathMode::AppendName,
+    };
+    match engine.create_task(task) {
+        Ok(()) => {
+            app.state.task = None;
+            app.state.error = None;
+            true
+        }
+        Err(error) => {
+            app.state.error = Some(error.to_string());
+            false
+        }
+    }
+}
+
 fn open_engine() -> Result<EngineHandle, String> {
     let dirs = directories::ProjectDirs::from("dev", "OmniCopy", "OmniCopy")
         .ok_or_else(|| "no data directory available".to_string())?;
@@ -350,7 +472,15 @@ fn open_engine() -> Result<EngineHandle, String> {
     spawn(store, Arc::new(SystemPlatform)).map_err(|error| error.to_string())
 }
 
-fn title_bar(state: &AppState) -> Element<'_, Message> {
+fn toolbar(state: &AppState) -> Element<'_, Message> {
+    let control = ControlState::new(
+        state
+            .task
+            .as_ref()
+            .map(|task| task.state)
+            .unwrap_or(TaskState::Queued),
+        state.task.is_some(),
+    );
     let status = match &state.task {
         Some(task) => format!(
             "{}  {:.1}%  {}",
@@ -363,13 +493,23 @@ fn title_bar(state: &AppState) -> Element<'_, Message> {
     container(
         row![
             text("OmniCopy").size(20),
-            text(status).size(13),
+            button("Source").on_press(Message::PickSource),
+            button("Target").on_press(Message::PickTarget),
+            button("Start").on_press_maybe(control.can_start().then_some(Message::Start)),
+            button(if state.verify_after_copy {
+                "Verify: on"
+            } else {
+                "Verify: off"
+            })
+            .on_press(Message::ToggleVerify),
+            text(status).size(12),
             text(format_eta(
                 state.task.as_ref().and_then(|task| task.eta_secs)
             ))
-            .size(13),
+            .size(12),
         ]
-        .spacing(16),
+        .spacing(12)
+        .align_y(Alignment::Center),
     )
     .padding(12)
     .width(Length::Fill)
@@ -394,6 +534,7 @@ fn sidebar_view(state: &AppState) -> Element<'_, Message> {
                         format_bytes(task.bytes_total)
                     ))
                     .size(12),
+                    text(format!("{} files", task.totals.files)).size(11),
                 ]
                 .spacing(6),
             )
@@ -401,6 +542,12 @@ fn sidebar_view(state: &AppState) -> Element<'_, Message> {
         );
     } else {
         content = content.push(text("No tasks yet").size(12));
+    }
+    if let Some(source) = &state.source {
+        content = content.push(text(format!("From: {}", source.display())).size(11));
+    }
+    if let Some(target) = &state.target {
+        content = content.push(text(format!("To: {}", target.display())).size(11));
     }
     content.into()
 }
@@ -423,36 +570,60 @@ fn operation_panel(state: &AppState) -> Element<'_, Message> {
             .padding(24)
             .into();
     };
+    let control = ControlState::new(task.state, true);
+    let source = state
+        .source
+        .as_ref()
+        .map(|path| path.display().to_string())
+        .unwrap_or_else(|| "No source".to_string());
+    let target = state
+        .target
+        .as_ref()
+        .map(|path| path.display().to_string())
+        .unwrap_or_else(|| "No target".to_string());
     column![
-        text(state_label(task.state)).size(16),
+        row![
+            text("Source").width(70).size(12),
+            text(source).width(Length::Fill).size(12),
+            text(format!("{:.1}%", task.progress * 100.0)).size(12),
+        ]
+        .spacing(12),
         progress_bar(0.0..=1.0, task.progress),
         row![
-            text(format!("{:.1}%", task.progress * 100.0)),
+            text("Target").width(70).size(12),
+            text(target).width(Length::Fill).size(12),
+            text(format_speed(task.speed_bps)).size(12),
+            text(format_eta(task.eta_secs)).size(12),
+        ]
+        .spacing(12),
+        progress_bar(0.0..=1.0, task.progress),
+        row![
             text(format!(
                 "{} / {}",
                 format_bytes(task.bytes_done),
                 format_bytes(task.bytes_total)
-            )),
-            text(format_speed(task.speed_bps)),
-            text(format_eta(task.eta_secs)),
+            ))
+            .size(13),
+            text(format!("{} files", task.totals.files)).size(13),
+            text(state_label(task.state)).size(13),
         ]
         .spacing(16),
         row![
-            button("Start").on_press(Message::Start),
-            button("Pause").on_press(Message::Pause),
-            button("Resume").on_press(Message::Resume),
-            button("Stop").on_press(Message::Stop),
-            button("Skip").on_press(Message::Skip),
+            button("Pause").on_press_maybe(control.can_pause().then_some(Message::Pause)),
+            button("Resume").on_press_maybe(control.can_resume().then_some(Message::Resume)),
+            button("Skip").on_press_maybe(control.can_skip().then_some(Message::Skip)),
+            button("Stop").on_press_maybe(control.can_stop().then_some(Message::Stop)),
+            row![
+                checkbox(state.verify_after_copy).on_toggle(|_| Message::ToggleVerify),
+                text("Verify").size(12),
+            ]
+            .spacing(4),
+            row![checkbox(false), text("Unattended").size(12)].spacing(4),
         ]
-        .spacing(8),
-        button(if state.verify_after_copy {
-            "Verify: on"
-        } else {
-            "Verify: off"
-        })
-        .on_press(Message::ToggleVerify),
+        .spacing(8)
+        .align_y(Alignment::Center),
     ]
-    .spacing(12)
+    .spacing(10)
     .padding(16)
     .into()
 }
