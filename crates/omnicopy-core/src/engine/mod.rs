@@ -1,6 +1,6 @@
 use crate::copy::{CopyControl, CopyError, copy_file};
 use crate::hash::{hash_file, verify_file};
-use crate::model::{EntryKind, EntryStatus, NewTask, TaskId, TaskState};
+use crate::model::{EntryKind, EntryStatus, NewTask, Preferences, TaskId, TaskState};
 use crate::platform::PlatformOps;
 use crate::scan::{ScanError, Scanned, scan_task};
 use crate::store::{Store, StoreError, StoredEntry, TargetRecord, TaskRecord};
@@ -36,6 +36,11 @@ enum Command {
     Start(TaskId),
     CancelScan(TaskId),
     CancelTask(TaskId),
+    LoadTask(TaskId),
+    DeleteTask(TaskId),
+    ClearHistory,
+    LoadPreferences,
+    SetPreferences(Preferences),
     Pause(TaskId),
     Resume(TaskId),
     Stop(TaskId),
@@ -122,6 +127,36 @@ impl EngineHandle {
     pub fn recover(&self) -> Result<(), EngineError> {
         self.commands
             .send(Command::Recover)
+            .map_err(|_| EngineError::Stopped)
+    }
+
+    pub fn load_task(&self, id: TaskId) -> Result<(), EngineError> {
+        self.commands
+            .send(Command::LoadTask(id))
+            .map_err(|_| EngineError::Stopped)
+    }
+
+    pub fn delete_task(&self, id: TaskId) -> Result<(), EngineError> {
+        self.commands
+            .send(Command::DeleteTask(id))
+            .map_err(|_| EngineError::Stopped)
+    }
+
+    pub fn clear_history(&self) -> Result<(), EngineError> {
+        self.commands
+            .send(Command::ClearHistory)
+            .map_err(|_| EngineError::Stopped)
+    }
+
+    pub fn load_preferences(&self) -> Result<(), EngineError> {
+        self.commands
+            .send(Command::LoadPreferences)
+            .map_err(|_| EngineError::Stopped)
+    }
+
+    pub fn set_preferences(&self, preferences: Preferences) -> Result<(), EngineError> {
+        self.commands
+            .send(Command::SetPreferences(preferences))
             .map_err(|_| EngineError::Stopped)
     }
 
@@ -261,6 +296,11 @@ impl Engine {
                 }
             }
             Command::CancelTask(id) => self.cancel_task(id),
+            Command::LoadTask(id) => self.load_task(id),
+            Command::DeleteTask(id) => self.delete_task(id),
+            Command::ClearHistory => self.clear_history(),
+            Command::LoadPreferences => self.load_preferences(),
+            Command::SetPreferences(preferences) => self.set_preferences(preferences),
             Command::Recover => self.recover(),
             Command::Pause(id) => self.pause_task(id),
             Command::Resume(id) => self.resume_task(id),
@@ -462,6 +502,49 @@ impl Engine {
         }
         self.emit_task_list();
         self.start_next();
+    }
+
+    fn load_task(&mut self, task_id: TaskId) {
+        let Ok(task) = self.store.task(task_id) else {
+            return;
+        };
+        let entries = self.store.entries(task_id).unwrap_or_default();
+        self.emit(EngineEvent::TaskSelected { task_id });
+        self.emit(EngineEvent::TaskStateChanged {
+            task_id,
+            state: task.state,
+        });
+        self.emit(EngineEvent::EntriesLoaded {
+            task_id,
+            entries: entries.iter().map(snapshot_of).collect(),
+        });
+    }
+
+    fn delete_task(&mut self, task_id: TaskId) {
+        let Ok(task) = self.store.task(task_id) else {
+            return;
+        };
+        if !task.state.is_terminal() {
+            return;
+        }
+        let _ = self.store.delete_task(task_id);
+        self.emit_task_list();
+    }
+
+    fn clear_history(&mut self) {
+        let _ = self.store.clear_history();
+        self.emit_task_list();
+    }
+
+    fn load_preferences(&mut self) {
+        if let Ok(preferences) = self.store.preferences() {
+            self.emit(EngineEvent::PreferencesChanged { preferences });
+        }
+    }
+
+    fn set_preferences(&mut self, preferences: Preferences) {
+        let _ = self.store.set_preferences(&preferences);
+        self.emit(EngineEvent::PreferencesChanged { preferences });
     }
 
     fn cancel_task(&mut self, task_id: TaskId) {

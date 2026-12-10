@@ -260,6 +260,7 @@ impl AppState {
                 }
             }
             EngineEvent::TaskList { .. } => {}
+            EngineEvent::TaskSelected { .. } | EngineEvent::PreferencesChanged { .. } => {}
             EngineEvent::LogLine { line, .. } => {
                 self.error = Some(line);
             }

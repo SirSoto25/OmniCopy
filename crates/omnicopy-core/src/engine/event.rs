@@ -1,4 +1,4 @@
-use crate::model::{EntryId, EntryKind, EntryStatus, TaskId, TaskState, Totals};
+use crate::model::{EntryId, EntryKind, EntryStatus, Preferences, TaskId, TaskState, Totals};
 use std::path::PathBuf;
 
 #[derive(Debug, Clone)]
@@ -15,6 +15,12 @@ pub struct TaskSummary {
 pub enum EngineEvent {
     TaskList {
         tasks: Vec<TaskSummary>,
+    },
+    TaskSelected {
+        task_id: TaskId,
+    },
+    PreferencesChanged {
+        preferences: Preferences,
     },
     TaskCreated {
         task_id: TaskId,
