@@ -3,7 +3,7 @@ use crate::hash::StreamHasher;
 use crate::model::CopyOptions;
 use crate::paths::part_path;
 use crate::pause::PauseGate;
-use std::fs::{self, File, FileTimes};
+use std::fs::{self, File, FileTimes, OpenOptions};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -30,6 +30,8 @@ pub enum CopyError {
     Skipped,
     #[error("destination already exists: {0}")]
     Exists(PathBuf),
+    #[error("destination escapes the target root: {0}")]
+    PathEscape(PathBuf),
 }
 
 pub struct CopyOutcome {
@@ -41,6 +43,7 @@ pub struct CopyOutcome {
 pub fn copy_file(
     source: &Path,
     dest: &Path,
+    target_root: &Path,
     options: &CopyOptions,
     control: &CopyControl,
     should_skip: &dyn Fn() -> bool,
@@ -48,11 +51,26 @@ pub fn copy_file(
 ) -> Result<CopyOutcome, CopyError> {
     let started = Instant::now();
     let part = part_path(dest).map_err(|error| CopyError::Path(error.to_string()))?;
+    fs::create_dir_all(target_root).map_err(|source| CopyError::Io {
+        path: target_root.to_path_buf(),
+        source,
+    })?;
+    let canonical_root = fs::canonicalize(target_root).map_err(|source| CopyError::Io {
+        path: target_root.to_path_buf(),
+        source,
+    })?;
     if let Some(parent) = dest.parent() {
         fs::create_dir_all(parent).map_err(|source| CopyError::Io {
             path: parent.to_path_buf(),
             source,
         })?;
+        let canonical_parent = fs::canonicalize(parent).map_err(|source| CopyError::Io {
+            path: parent.to_path_buf(),
+            source,
+        })?;
+        if !canonical_parent.starts_with(&canonical_root) {
+            return Err(CopyError::PathEscape(dest.to_path_buf()));
+        }
     }
     if dest.exists() && !options.overwrite {
         return Err(CopyError::Exists(dest.to_path_buf()));
@@ -62,10 +80,15 @@ pub fn copy_file(
         path: source.to_path_buf(),
         source: source_error,
     })?;
-    let mut part_file = File::create(&part).map_err(|source_error| CopyError::Io {
-        path: part.clone(),
-        source: source_error,
-    })?;
+    let _ = fs::remove_file(&part);
+    let mut part_file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&part)
+        .map_err(|source_error| CopyError::Io {
+            path: part.clone(),
+            source: source_error,
+        })?;
     let mut hasher = StreamHasher::new(options.algorithm);
     let mut buffer = vec![0u8; options.chunk_bytes.max(1)];
     let mut total = 0u64;
@@ -120,18 +143,12 @@ pub fn copy_file(
         return Err(error);
     }
 
-    #[cfg(windows)]
-    {
-        if dest.exists() {
-            fs::remove_file(dest).map_err(|source_error| CopyError::Io {
-                path: dest.to_path_buf(),
-                source: source_error,
-            })?;
+    fs::rename(&part, dest).map_err(|source_error| {
+        let _ = fs::remove_file(&part);
+        CopyError::Io {
+            path: dest.to_path_buf(),
+            source: source_error,
         }
-    }
-    fs::rename(&part, dest).map_err(|source_error| CopyError::Io {
-        path: dest.to_path_buf(),
-        source: source_error,
     })?;
 
     Ok(CopyOutcome {

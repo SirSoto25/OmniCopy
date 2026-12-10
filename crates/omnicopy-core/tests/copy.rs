@@ -24,6 +24,7 @@ fn copies_file_reports_bytes_and_removes_the_part() {
     let out = copy_file(
         &src,
         &dst,
+        dir.path(),
         &options(4),
         &CopyControl::default(),
         &|| false,
@@ -53,6 +54,7 @@ fn cancel_mid_file_keeps_the_old_destination_and_removes_the_part() {
     let result = copy_file(
         &src,
         &dst,
+        dir.path(),
         &options(64 << 10),
         &control,
         &|| false,
@@ -79,6 +81,7 @@ fn skip_signal_abandons_the_file_without_touching_the_destination() {
     let result = copy_file(
         &src,
         &dst,
+        dir.path(),
         &options(64 << 10),
         &CopyControl::default(),
         &|| {
@@ -107,10 +110,12 @@ fn pause_blocks_until_resumed() {
     let worker = control.clone();
     let source = src.clone();
     let destination = dst.clone();
+    let root = dir.path().to_path_buf();
     std::thread::spawn(move || {
         let result = copy_file(
             &source,
             &destination,
+            &root,
             &options(64 << 10),
             &worker,
             &|| false,
@@ -137,6 +142,7 @@ fn preserves_modification_time() {
     copy_file(
         &src,
         &dst,
+        dir.path(),
         &options(1024),
         &CopyControl::default(),
         &|| false,
@@ -144,6 +150,55 @@ fn preserves_modification_time() {
     )
     .unwrap();
     assert_eq!(fs::metadata(&dst).unwrap().modified().unwrap(), stamp);
+}
+
+#[test]
+fn overwrite_replaces_the_existing_destination() {
+    let dir = tempdir().unwrap();
+    let src = dir.path().join("a.txt");
+    let dst = dir.path().join("b.txt");
+    fs::write(&src, b"new").unwrap();
+    fs::write(&dst, b"old").unwrap();
+
+    copy_file(
+        &src,
+        &dst,
+        dir.path(),
+        &options(1024),
+        &CopyControl::default(),
+        &|| false,
+        |_| {},
+    )
+    .unwrap();
+    assert_eq!(fs::read(&dst).unwrap(), b"new");
+}
+
+#[cfg(unix)]
+#[test]
+fn refuses_to_write_through_a_symlink_in_the_target() {
+    use std::os::unix::fs::symlink;
+    let dir = tempdir().unwrap();
+    let target = dir.path().join("target");
+    let outside = dir.path().join("outside");
+    fs::create_dir_all(&target).unwrap();
+    fs::create_dir_all(&outside).unwrap();
+    symlink(&outside, target.join("src")).unwrap();
+
+    let src = dir.path().join("src");
+    fs::create_dir_all(&src).unwrap();
+    fs::write(src.join("a.txt"), b"escape").unwrap();
+
+    let result = copy_file(
+        &src.join("a.txt"),
+        &target.join("src/a.txt"),
+        &target,
+        &options(1024),
+        &CopyControl::default(),
+        &|| false,
+        |_| {},
+    );
+    assert!(matches!(result, Err(CopyError::PathEscape(_))));
+    assert!(!outside.join("a.txt").exists());
 }
 
 #[test]

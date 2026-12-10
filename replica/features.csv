@@ -22,7 +22,7 @@ Skip all,conflicts,must,yes,no,P1
 Keep both by renaming the incoming file,conflicts,must,yes,no,P1 name (2).ext
 Unattended automatic conflict policy,conflicts,must,yes,no,P1 no dialogs
 Skip unreadable file and continue,errors,must,yes,no,"P1 never abort the whole task; M1 implemented, manual acceptance pending"
-Per-file error message in list and log,errors,must,yes,no,"P1 error taxonomy; M1 implemented, manual acceptance pending"
+Per-file error message in list and log,errors,must,yes,no,P1 file list shows the error text; Log tab is M2
 Scan errors for unreadable folders,errors,must,yes,no,"P1; M1 implemented, manual acceptance pending"
 Verify after copy,verification,must,yes,no,"P1 second read of target; M1 implemented, manual acceptance pending"
 Hash computed on the fly during copy,verification,must,yes,no,"P1 single read pass; M1 implemented, manual acceptance pending"

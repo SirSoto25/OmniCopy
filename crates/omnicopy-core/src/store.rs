@@ -374,6 +374,14 @@ impl Store {
         Ok(())
     }
 
+    pub fn set_task_error(&mut self, id: TaskId, error: Option<&str>) -> Result<(), StoreError> {
+        self.conn.execute(
+            "update tasks set error = ?1 where id = ?2",
+            params![error, id],
+        )?;
+        Ok(())
+    }
+
     pub fn set_task_totals(&mut self, id: TaskId, totals: Totals) -> Result<(), StoreError> {
         let changed = self.conn.execute(
             "update tasks set totals_files = ?1, totals_folders = ?2, totals_bytes = ?3 where id = ?4",
@@ -430,6 +438,21 @@ impl Store {
 
     pub fn delete_task(&mut self, id: TaskId) -> Result<(), StoreError> {
         self.conn.execute("delete from tasks where id = ?1", [id])?;
+        Ok(())
+    }
+
+    pub fn reset_writing(&mut self, task_id: TaskId) -> Result<(), StoreError> {
+        self.conn.execute(
+            "update file_target_states set status = 'pending'
+             where status = 'writing'
+               and entry_id in (select id from file_entries where task_id = ?1)",
+            [task_id],
+        )?;
+        self.conn.execute(
+            "update file_entries set status = 'pending'
+             where task_id = ?1 and status = 'writing'",
+            [task_id],
+        )?;
         Ok(())
     }
 

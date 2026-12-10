@@ -43,20 +43,33 @@ pub fn scan_task(
         if cancel.is_cancelled() {
             return Err(ScanError::Cancelled);
         }
-        let base = base_path(root, mode);
+        let base = unique(base_path(root, mode), &mut used);
         let root_meta = fs::symlink_metadata(root).map_err(|source| ScanError::Io {
             path: root.clone(),
             source,
         })?;
 
         if root_meta.file_type().is_symlink() {
-            let meta = fs::metadata(root).map_err(|source| ScanError::Io {
-                path: root.clone(),
-                source,
-            })?;
+            let meta = match fs::metadata(root) {
+                Ok(meta) => meta,
+                Err(error) => {
+                    issues += 1;
+                    entries.push(EntryDraft {
+                        source_root: root.clone(),
+                        source_path: root.clone(),
+                        relative_path: base.clone(),
+                        kind: EntryKind::Symlink,
+                        size: 0,
+                        mtime_ms: None,
+                        attributes: None,
+                        error: Some(error.to_string()),
+                    });
+                    continue;
+                }
+            };
             if meta.is_dir() {
                 issues += 1;
-                let relative = unique(base, &mut used);
+                let relative = base.clone();
                 destination(target, &relative)
                     .map_err(|error| ScanError::Path(error.to_string()))?;
                 entries.push(EntryDraft {
@@ -84,23 +97,47 @@ pub fn scan_task(
                     let relative = if entry.depth() == 0 {
                         base.clone()
                     } else {
-                        base.join(inside)
+                        unique(base.join(inside), &mut used)
                     };
-                    let relative = unique(relative, &mut used);
                     destination(target, &relative)
                         .map_err(|error| ScanError::Path(error.to_string()))?;
 
-                    let symlink_meta =
-                        fs::symlink_metadata(path).map_err(|source| ScanError::Io {
-                            path: path.to_path_buf(),
-                            source,
-                        })?;
+                    let symlink_meta = match fs::symlink_metadata(path) {
+                        Ok(meta) => meta,
+                        Err(error) => {
+                            issues += 1;
+                            entries.push(EntryDraft {
+                                source_root: root.clone(),
+                                source_path: path.to_path_buf(),
+                                relative_path: relative,
+                                kind: EntryKind::File,
+                                size: 0,
+                                mtime_ms: None,
+                                attributes: None,
+                                error: Some(error.to_string()),
+                            });
+                            continue;
+                        }
+                    };
 
                     if symlink_meta.file_type().is_symlink() {
-                        let meta = fs::metadata(path).map_err(|source| ScanError::Io {
-                            path: path.to_path_buf(),
-                            source,
-                        })?;
+                        let meta = match fs::metadata(path) {
+                            Ok(meta) => meta,
+                            Err(error) => {
+                                issues += 1;
+                                entries.push(EntryDraft {
+                                    source_root: root.clone(),
+                                    source_path: path.to_path_buf(),
+                                    relative_path: relative,
+                                    kind: EntryKind::Symlink,
+                                    size: 0,
+                                    mtime_ms: None,
+                                    attributes: None,
+                                    error: Some(error.to_string()),
+                                });
+                                continue;
+                            }
+                        };
                         if meta.is_dir() {
                             issues += 1;
                             entries.push(EntryDraft {
@@ -168,9 +205,8 @@ pub fn scan_task(
                     let relative = if inside.as_os_str().is_empty() {
                         base.clone()
                     } else {
-                        base.join(inside)
+                        unique(base.join(inside), &mut used)
                     };
-                    let relative = unique(relative, &mut used);
                     destination(target, &relative)
                         .map_err(|path_error| ScanError::Path(path_error.to_string()))?;
                     entries.push(EntryDraft {
@@ -220,7 +256,7 @@ fn base_path(root: &Path, mode: PathMode) -> PathBuf {
 }
 
 fn unique(mut relative: PathBuf, used: &mut HashSet<PathBuf>) -> PathBuf {
-    if used.insert(relative.clone()) {
+    if used.insert(dedupe_key(&relative)) {
         return relative;
     }
     let parent = relative.parent().map(Path::to_path_buf).unwrap_or_default();
@@ -235,11 +271,19 @@ fn unique(mut relative: PathBuf, used: &mut HashSet<PathBuf>) -> PathBuf {
     let mut number = 2;
     loop {
         let candidate = parent.join(format!("{stem} ({number}){extension}"));
-        if used.insert(candidate.clone()) {
+        if used.insert(dedupe_key(&candidate)) {
             relative = candidate;
             return relative;
         }
         number += 1;
+    }
+}
+
+fn dedupe_key(path: &Path) -> PathBuf {
+    if cfg!(windows) {
+        PathBuf::from(path.to_string_lossy().to_lowercase())
+    } else {
+        path.to_path_buf()
     }
 }
 

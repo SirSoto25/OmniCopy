@@ -5,8 +5,6 @@ use iced::widget::{column, container, row, scrollable, space, text};
 use iced::{Alignment, Element, Length};
 use omnicopy_core::model::EntryStatus;
 
-const VIEWPORT_ESTIMATE: f32 = 600.0;
-
 pub fn view(state: &AppState) -> Element<'_, Message> {
     let total = state
         .task
@@ -15,7 +13,7 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
         .unwrap_or(0);
     let range = visible_range(
         state.file_scroll_y,
-        VIEWPORT_ESTIMATE,
+        state.viewport_h,
         ROW_HEIGHT,
         total,
         OVERSCAN,
@@ -51,7 +49,10 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
     column![
         header,
         scrollable(body)
-            .on_scroll(|viewport| Message::FilesScrolled(viewport.absolute_offset().y))
+            .on_scroll(|viewport| Message::FilesScrolled {
+                offset: viewport.absolute_offset().y,
+                viewport_h: viewport.bounds().height,
+            })
             .height(Length::Fill)
     ]
     .spacing(4)
@@ -60,12 +61,14 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
 }
 
 fn file_row(file: &FileRow) -> Element<'_, Message> {
+    let path = match &file.error {
+        Some(error) => format!("{}  -  {error}", file.path.display()),
+        None => file.path.display().to_string(),
+    };
     container(
         row![
             text(status_glyph(file.status)).width(60).size(13),
-            text(file.path.to_string_lossy().into_owned())
-                .width(Length::Fill)
-                .size(12),
+            text(path).width(Length::Fill).size(12),
             text(file.source_hash.clone().unwrap_or_else(|| "-".to_string()))
                 .width(220)
                 .size(11),

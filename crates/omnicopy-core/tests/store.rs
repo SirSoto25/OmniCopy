@@ -62,6 +62,7 @@ fn state_changes_are_persisted() {
     store
         .set_task_state(created.id, TaskState::Running)
         .unwrap();
+    store.set_task_error(created.id, Some("boom")).unwrap();
     store
         .set_entry_status(entry.id, EntryStatus::Copied, None)
         .unwrap();
@@ -77,6 +78,10 @@ fn state_changes_are_persisted() {
         .unwrap();
 
     assert_eq!(store.task(created.id).unwrap().state, TaskState::Running);
+    assert_eq!(
+        store.task(created.id).unwrap().error.as_deref(),
+        Some("boom")
+    );
     let reloaded = store.entries(created.id).unwrap().remove(0);
     assert_eq!(reloaded.status, EntryStatus::Copied);
     assert_eq!(reloaded.source_hash.as_deref(), Some("abc"));
@@ -139,6 +144,34 @@ fn recoverable_tasks_are_the_non_terminal_ones() {
         .map(|task| task.id)
         .collect();
     assert_eq!(ids, vec![a, b]);
+}
+
+#[test]
+fn reset_writing_entries_returns_them_to_pending() {
+    let mut store = Store::open_in_memory().unwrap();
+    let created = store.create_task(&new_task()).unwrap();
+    store
+        .insert_entries(created.id, &created.targets, &[draft("a.txt")])
+        .unwrap();
+    let entry = store.entries(created.id).unwrap().remove(0);
+    store
+        .set_entry_status(entry.id, EntryStatus::Writing, None)
+        .unwrap();
+    store
+        .set_target_state(
+            entry.id,
+            created.targets[0].id,
+            EntryStatus::Writing,
+            None,
+            None,
+        )
+        .unwrap();
+
+    store.reset_writing(created.id).unwrap();
+
+    let entry = store.entries(created.id).unwrap().remove(0);
+    assert_eq!(entry.status, EntryStatus::Pending);
+    assert_eq!(entry.targets[0].status, EntryStatus::Pending);
 }
 
 #[test]

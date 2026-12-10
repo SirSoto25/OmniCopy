@@ -165,6 +165,7 @@ pub fn spawn(store: Store, _platform: Arc<dyn PlatformOps>) -> Result<EngineHand
                 internal_tx,
                 internal_rx,
                 tasks: HashMap::new(),
+                runners: HashMap::new(),
                 active: None,
             };
             engine.run();
@@ -184,6 +185,7 @@ struct Engine {
     internal_tx: Sender<Internal>,
     internal_rx: Receiver<Internal>,
     tasks: HashMap<TaskId, TaskControl>,
+    runners: HashMap<TaskId, JoinHandle<()>>,
     active: Option<TaskId>,
 }
 
@@ -196,6 +198,17 @@ impl Engine {
                         for control in self.tasks.values() {
                             control.control.cancel.cancel();
                             control.control.pause.resume();
+                        }
+                        for (_, runner) in self.runners.drain() {
+                            let _ = runner.join();
+                        }
+                        while let Ok(internal) = self.internal_rx.try_recv() {
+                            self.handle_internal(internal);
+                        }
+                        let remaining: Vec<TaskId> = self.tasks.keys().copied().collect();
+                        for task_id in remaining {
+                            let _ = self.store.reset_writing(task_id);
+                            let _ = self.store.set_task_state(task_id, TaskState::Cancelled);
                         }
                         break;
                     }
@@ -330,15 +343,32 @@ impl Engine {
     }
 
     fn stop_task(&mut self, task_id: TaskId) {
-        if let Some(control) = self.tasks.get(&task_id) {
-            control.control.cancel.cancel();
-            control.control.pause.resume();
+        let state = self.store.task(task_id).map(|task| task.state).ok();
+        match state {
+            Some(TaskState::Scanning) => {
+                if let Some(control) = self.tasks.get(&task_id) {
+                    control.control.cancel.cancel();
+                    control.control.pause.resume();
+                }
+                let _ = self.store.set_task_state(task_id, TaskState::Stopping);
+                self.emit(EngineEvent::TaskStateChanged {
+                    task_id,
+                    state: TaskState::Stopping,
+                });
+            }
+            Some(TaskState::Running | TaskState::Paused) if self.active == Some(task_id) => {
+                if let Some(control) = self.tasks.get(&task_id) {
+                    control.control.cancel.cancel();
+                    control.control.pause.resume();
+                }
+                let _ = self.store.set_task_state(task_id, TaskState::Stopping);
+                self.emit(EngineEvent::TaskStateChanged {
+                    task_id,
+                    state: TaskState::Stopping,
+                });
+            }
+            _ => {}
         }
-        let _ = self.store.set_task_state(task_id, TaskState::Stopping);
-        self.emit(EngineEvent::TaskStateChanged {
-            task_id,
-            state: TaskState::Stopping,
-        });
     }
 
     fn skip_current(&mut self, task_id: TaskId) {
@@ -378,7 +408,7 @@ impl Engine {
             state: TaskState::Running,
         });
         self.active = Some(task_id);
-        thread::spawn(move || {
+        let handle = thread::spawn(move || {
             run_entries(
                 task_id,
                 task,
@@ -389,6 +419,7 @@ impl Engine {
                 tx,
             )
         });
+        self.runners.insert(task_id, handle);
     }
 
     fn handle_internal(&mut self, internal: Internal) {
@@ -468,6 +499,12 @@ impl Engine {
     }
 
     fn handle_scan_done(&mut self, task_id: TaskId, result: Result<Scanned, ScanError>) {
+        if let Some(control) = self.tasks.get(&task_id)
+            && control.control.cancel.is_cancelled()
+        {
+            self.finish_task(task_id, TaskOutcome::Cancelled, None);
+            return;
+        }
         match result {
             Ok(scanned) => {
                 let totals = scanned.totals;
@@ -526,11 +563,17 @@ impl Engine {
             TaskOutcome::Failed => TaskState::Failed,
         };
         let _ = self.store.set_task_state(task_id, state);
+        if let Some(runner) = self.runners.remove(&task_id) {
+            let _ = runner.join();
+        }
         self.tasks.remove(&task_id);
         if self.active == Some(task_id) {
             self.active = None;
         }
-        if let Some(error) = error {
+        if let Some(error) = error.or_else(|| {
+            (outcome == TaskOutcome::CompletedWithErrors).then(|| "some files failed".to_string())
+        }) {
+            let _ = self.store.set_task_error(task_id, Some(&error));
             self.emit(EngineEvent::LogLine {
                 task_id,
                 line: error,
@@ -592,6 +635,9 @@ fn run_entries(
     let mut failed = 0u32;
 
     for entry in entries.iter().filter(|entry| entry.kind == EntryKind::Dir) {
+        if control.cancel.is_cancelled() {
+            break;
+        }
         if entry.error_message.is_some() || entry.status == EntryStatus::ScanError {
             failed += 1;
             continue;
@@ -623,6 +669,7 @@ fn run_entries(
         }
     }
 
+    let target_root = task.targets.first().cloned().unwrap_or_default();
     let bytes_done = Arc::new(AtomicU64::new(0));
     let files_done = Arc::new(AtomicU32::new(0));
     let files_skipped = Arc::new(AtomicU32::new(0));
@@ -699,6 +746,7 @@ fn run_entries(
         let worker_skipped = files_skipped.clone();
         let worker_failed = files_failed.clone();
         let worker_tx = tx.clone();
+        let worker_root = target_root.clone();
         workers.push(thread::spawn(move || {
             while let Ok(entry) = receiver.recv() {
                 if worker_control.cancel.is_cancelled() {
@@ -718,6 +766,7 @@ fn run_entries(
                 let result = copy_file(
                     &entry.source_path,
                     &destination,
+                    &worker_root,
                     &options,
                     &worker_control,
                     &|| worker_skip.load(Ordering::Relaxed) == entry.id,
@@ -783,7 +832,13 @@ fn run_entries(
                             ),
                         });
                     }
-                    Err(CopyError::Cancelled) => break,
+                    Err(CopyError::Cancelled) => {
+                        let _ = worker_tx.send(Internal::EntryUpdated {
+                            task_id,
+                            entry: updated_snapshot(&entry, EntryStatus::Pending, None, None, None),
+                        });
+                        break;
+                    }
                     Err(CopyError::Skipped) => {
                         worker_skipped.fetch_add(1, Ordering::Relaxed);
                         let _ = worker_tx.send(Internal::EntryUpdated {

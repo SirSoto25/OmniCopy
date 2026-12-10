@@ -143,6 +143,229 @@ fn stop_leaves_no_part_files_and_reports_cancelled() {
     );
 }
 
+#[cfg(unix)]
+fn zero_task(dst: PathBuf) -> NewTask {
+    NewTask {
+        kind: TaskKind::Copy,
+        sources: vec![PathBuf::from("/dev/zero")],
+        targets: vec![dst],
+        options: CopyOptions {
+            chunk_bytes: 64 << 10,
+            threads: 1,
+            verify_after_copy: false,
+            ..CopyOptions::default()
+        },
+        path_mode: PathMode::AppendName,
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn stop_mid_file_clears_writing_state_and_parts() {
+    let dir = tempdir().unwrap();
+    let dst = dir.path().join("dst");
+    let db = dir.path().join("db.sqlite");
+    let engine = spawn(Store::open(&db).unwrap(), Arc::new(SystemPlatform)).unwrap();
+    engine.create_task(zero_task(dst.clone())).unwrap();
+
+    let mut id = 0;
+    let mut stopped = false;
+    loop {
+        match engine.next_event(Duration::from_secs(30)).unwrap() {
+            EngineEvent::TaskCreated { task_id, .. } => {
+                id = task_id;
+                engine.start(id).unwrap();
+            }
+            EngineEvent::EntryUpdated { entry, .. }
+                if entry.status == EntryStatus::Writing && !stopped =>
+            {
+                engine.stop(id).unwrap();
+                stopped = true;
+            }
+            EngineEvent::TaskFinished { outcome, .. } => {
+                assert_eq!(outcome, TaskOutcome::Cancelled);
+                break;
+            }
+            _ => {}
+        }
+    }
+    drop(engine);
+
+    let store = Store::open(&db).unwrap();
+    assert_eq!(store.task(id).unwrap().state, TaskState::Cancelled);
+    let entries = store.entries(id).unwrap();
+    assert!(
+        !entries
+            .iter()
+            .any(|entry| entry.status == EntryStatus::Writing),
+        "writing entries left behind: {entries:?}"
+    );
+    let parts: Vec<_> = walkdir::WalkDir::new(&dst)
+        .into_iter()
+        .filter_map(|entry| entry.ok())
+        .filter(|entry| {
+            entry
+                .file_name()
+                .to_string_lossy()
+                .ends_with(".omnicopy.part")
+        })
+        .collect();
+    assert!(parts.is_empty(), "part files left behind: {parts:?}");
+}
+
+#[test]
+fn stop_after_finish_does_not_regress_the_state() {
+    let dir = tempdir().unwrap();
+    let src = dir.path().join("src");
+    let dst = dir.path().join("dst");
+    fs::create_dir_all(&src).unwrap();
+    fs::write(src.join("a.txt"), b"abc").unwrap();
+    let db = dir.path().join("db.sqlite");
+    let engine = spawn(Store::open(&db).unwrap(), Arc::new(SystemPlatform)).unwrap();
+    engine.create_task(big_task(&src, dst)).unwrap();
+
+    let mut id = 0;
+    loop {
+        match engine.next_event(Duration::from_secs(10)).unwrap() {
+            EngineEvent::TaskCreated { task_id, .. } => {
+                id = task_id;
+                engine.start(id).unwrap();
+            }
+            EngineEvent::TaskFinished { .. } => break,
+            _ => {}
+        }
+    }
+    engine.stop(id).unwrap();
+    std::thread::sleep(Duration::from_millis(100));
+    drop(engine);
+
+    let store = Store::open(&db).unwrap();
+    assert_eq!(store.task(id).unwrap().state, TaskState::Done);
+}
+
+#[test]
+fn stop_before_start_keeps_the_task_queued() {
+    let dir = tempdir().unwrap();
+    let src = dir.path().join("src");
+    let dst = dir.path().join("dst");
+    fs::create_dir_all(&src).unwrap();
+    fs::write(src.join("a.txt"), b"abc").unwrap();
+    let db = dir.path().join("db.sqlite");
+    let engine = spawn(Store::open(&db).unwrap(), Arc::new(SystemPlatform)).unwrap();
+    engine.create_task(big_task(&src, dst)).unwrap();
+
+    let mut id = 0;
+    loop {
+        match engine.next_event(Duration::from_secs(10)).unwrap() {
+            EngineEvent::TaskCreated { task_id, .. } => id = task_id,
+            EngineEvent::EntriesLoaded { .. } => break,
+            _ => {}
+        }
+    }
+    engine.stop(id).unwrap();
+    std::thread::sleep(Duration::from_millis(100));
+
+    let store = Store::open(&db).unwrap();
+    assert_eq!(store.task(id).unwrap().state, TaskState::Queued);
+    drop(engine);
+}
+
+#[cfg(unix)]
+#[test]
+fn dropping_the_engine_cancels_and_cleans_parts() {
+    let dir = tempdir().unwrap();
+    let dst = dir.path().join("dst");
+    let db = dir.path().join("db.sqlite");
+    let engine = spawn(Store::open(&db).unwrap(), Arc::new(SystemPlatform)).unwrap();
+    engine.create_task(zero_task(dst.clone())).unwrap();
+
+    let mut id = 0;
+    loop {
+        match engine.next_event(Duration::from_secs(30)).unwrap() {
+            EngineEvent::TaskCreated { task_id, .. } => {
+                id = task_id;
+                engine.start(id).unwrap();
+            }
+            EngineEvent::EntryUpdated { entry, .. } if entry.status == EntryStatus::Writing => {
+                break;
+            }
+            _ => {}
+        }
+    }
+    drop(engine);
+
+    let store = Store::open(&db).unwrap();
+    assert_eq!(store.task(id).unwrap().state, TaskState::Cancelled);
+    let entries = store.entries(id).unwrap();
+    assert!(
+        !entries
+            .iter()
+            .any(|entry| entry.status == EntryStatus::Writing),
+        "writing entries left behind: {entries:?}"
+    );
+    let parts: Vec<_> = walkdir::WalkDir::new(&dst)
+        .into_iter()
+        .filter_map(|entry| entry.ok())
+        .filter(|entry| {
+            entry
+                .file_name()
+                .to_string_lossy()
+                .ends_with(".omnicopy.part")
+        })
+        .collect();
+    assert!(parts.is_empty(), "part files left behind: {parts:?}");
+}
+
+#[cfg(unix)]
+#[test]
+fn unreadable_file_is_a_per_entry_error() {
+    use std::fs::File;
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = tempdir().unwrap();
+    let src = dir.path().join("src");
+    let dst = dir.path().join("dst");
+    fs::create_dir_all(&src).unwrap();
+    fs::write(src.join("good.txt"), b"good").unwrap();
+    fs::write(src.join("locked.txt"), b"locked").unwrap();
+    let locked = src.join("locked.txt");
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
+    if File::open(&locked).is_ok() {
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o644)).unwrap();
+        return;
+    }
+
+    let db = dir.path().join("db.sqlite");
+    let engine = spawn(Store::open(&db).unwrap(), Arc::new(SystemPlatform)).unwrap();
+    engine.create_task(big_task(&src, dst)).unwrap();
+
+    let mut id = 0;
+    loop {
+        match engine.next_event(Duration::from_secs(10)).unwrap() {
+            EngineEvent::TaskCreated { task_id, .. } => {
+                id = task_id;
+                engine.start(id).unwrap();
+            }
+            EngineEvent::TaskFinished { outcome, .. } => {
+                assert_eq!(outcome, TaskOutcome::CompletedWithErrors);
+                break;
+            }
+            _ => {}
+        }
+    }
+    drop(engine);
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o644)).unwrap();
+
+    let store = Store::open(&db).unwrap();
+    let entries = store.entries(id).unwrap();
+    assert!(entries.iter().any(|entry| {
+        entry.source_path.ends_with("locked.txt") && entry.status == EntryStatus::Error
+    }));
+    assert!(entries.iter().any(|entry| {
+        entry.source_path.ends_with("good.txt") && entry.status == EntryStatus::Copied
+    }));
+}
+
 #[test]
 fn progress_reports_speed_and_eta() {
     let dir = tempdir().unwrap();

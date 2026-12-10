@@ -32,7 +32,7 @@ pub enum Message {
     PickSource,
     PickTarget,
     Tab(Tab),
-    FilesScrolled(f32),
+    FilesScrolled { offset: f32, viewport_h: f32 },
     RowSelected(EntryId),
 }
 
@@ -54,6 +54,7 @@ pub struct AppState {
     pub tab: Tab,
     pub source: Option<PathBuf>,
     pub target: Option<PathBuf>,
+    pub viewport_h: f32,
 }
 
 impl Default for AppState {
@@ -66,6 +67,7 @@ impl Default for AppState {
             tab: Tab::FileList,
             source: None,
             target: None,
+            viewport_h: 600.0,
         }
     }
 }
@@ -117,6 +119,10 @@ pub struct TaskView {
     pub speed_bps: f64,
     pub eta_secs: Option<u64>,
     pub files: Vec<FileRow>,
+    pub index: std::collections::HashMap<EntryId, usize>,
+    pub files_done: u32,
+    pub files_skipped: u32,
+    pub files_failed: u32,
     pub totals: Totals,
 }
 
@@ -132,6 +138,10 @@ impl Default for TaskView {
             speed_bps: 0.0,
             eta_secs: None,
             files: Vec::new(),
+            index: std::collections::HashMap::new(),
+            files_done: 0,
+            files_skipped: 0,
+            files_failed: 0,
             totals: Totals::default(),
         }
     }
@@ -200,16 +210,24 @@ impl AppState {
                     && task.id == task_id
                 {
                     task.files = entries.into_iter().map(FileRow::from).collect();
+                    task.index = task
+                        .files
+                        .iter()
+                        .enumerate()
+                        .map(|(index, row)| (row.id, index))
+                        .collect();
                 }
+                self.file_scroll_y = 0.0;
             }
             EngineEvent::EntryUpdated { task_id, entry } => {
                 if let Some(task) = self.task.as_mut()
                     && task.id == task_id
                 {
                     let row = FileRow::from(entry);
-                    if let Some(existing) = task.files.iter_mut().find(|item| item.id == row.id) {
-                        *existing = row;
+                    if let Some(&index) = task.index.get(&row.id) {
+                        task.files[index] = row;
                     } else {
+                        task.index.insert(row.id, task.files.len());
                         task.files.push(row);
                     }
                 }
@@ -218,15 +236,20 @@ impl AppState {
                 task_id,
                 bytes_done,
                 bytes_total,
+                files_done,
+                files_skipped,
+                files_failed,
                 speed_bps,
                 eta_secs,
-                ..
             } => {
                 if let Some(task) = self.task.as_mut()
                     && task.id == task_id
                 {
                     task.bytes_done = bytes_done;
                     task.bytes_total = bytes_total;
+                    task.files_done = files_done;
+                    task.files_skipped = files_skipped;
+                    task.files_failed = files_failed;
                     task.speed_bps = speed_bps;
                     task.eta_secs = eta_secs;
                     task.progress = if bytes_total > 0 {
@@ -235,6 +258,9 @@ impl AppState {
                         0.0
                     };
                 }
+            }
+            EngineEvent::LogLine { line, .. } => {
+                self.error = Some(line);
             }
             EngineEvent::TaskFinished { task_id, outcome } => {
                 if let Some(task) = self.task.as_mut()
@@ -246,9 +272,11 @@ impl AppState {
                         TaskOutcome::Failed => TaskState::Failed,
                     };
                     task.busy = false;
+                    if outcome == TaskOutcome::CompletedWithErrors && self.error.is_none() {
+                        self.error = Some("Completed with errors".to_string());
+                    }
                 }
             }
-            _ => {}
         }
     }
 }
@@ -281,7 +309,7 @@ impl App {
         match message {
             Message::Poll => {
                 if let Some(engine) = &state.engine {
-                    for event in engine.drain_events(256) {
+                    for event in engine.drain_events(10_000) {
                         state.state.apply_event(event);
                     }
                     if state.pending_start
@@ -330,8 +358,9 @@ impl App {
             Message::ToggleVerify => {
                 state.state.verify_after_copy = !state.state.verify_after_copy;
             }
-            Message::FilesScrolled(offset) => {
-                state.state.file_scroll_y = offset;
+            Message::FilesScrolled { offset, viewport_h } => {
+                state.state.file_scroll_y = offset.max(0.0);
+                state.state.viewport_h = viewport_h.max(1.0);
             }
             Message::Tab(tab) => {
                 state.state.tab = tab;
@@ -381,12 +410,12 @@ impl App {
             .height(Length::Fill)
             .padding(12);
 
-        column![
-            toolbar(&state.state),
-            row![sidebar, main].height(Length::Fill)
-        ]
-        .spacing(0)
-        .into()
+        let mut root = column![toolbar(&state.state)].spacing(0);
+        if let Some(error) = &state.state.error {
+            root = root.push(text(error.clone()).size(12));
+        }
+        root = root.push(row![sidebar, main].height(Length::Fill));
+        root.into()
     }
 
     pub fn subscription(_state: &Self) -> Subscription<Message> {
@@ -571,6 +600,11 @@ fn operation_panel(state: &AppState) -> Element<'_, Message> {
             .into();
     };
     let control = ControlState::new(task.state, true);
+    let label = if task.state == TaskState::Done && task.files_failed > 0 {
+        "Done with errors"
+    } else {
+        state_label(task.state)
+    };
     let source = state
         .source
         .as_ref()
@@ -604,8 +638,14 @@ fn operation_panel(state: &AppState) -> Element<'_, Message> {
                 format_bytes(task.bytes_total)
             ))
             .size(13),
-            text(format!("{} files", task.totals.files)).size(13),
-            text(state_label(task.state)).size(13),
+            text(format!(
+                "{} done / {} files",
+                task.files_done, task.totals.files
+            ))
+            .size(13),
+            text(format!("{} failed", task.files_failed)).size(13),
+            text(format!("{} skipped", task.files_skipped)).size(13),
+            text(label).size(13),
         ]
         .spacing(16),
         row![
