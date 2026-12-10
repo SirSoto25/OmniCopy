@@ -1,8 +1,10 @@
 use crate::format::{format_bytes, format_eta, format_speed};
 use crate::theme;
-use iced::widget::{button, checkbox, column, container, progress_bar, row, text};
+use iced::widget::{button, checkbox, column, container, progress_bar, row, scrollable, text};
 use iced::{Alignment, Element, Length, Subscription, Task, Theme};
-use omnicopy_core::engine::{EngineEvent, EngineHandle, EntrySnapshot, TaskOutcome, spawn};
+use omnicopy_core::engine::{
+    EngineEvent, EngineHandle, EntrySnapshot, TaskOutcome, TaskSummary, spawn,
+};
 use omnicopy_core::model::{
     CopyOptions, EntryId, EntryKind, EntryStatus, NewTask, PathMode, TaskId, TaskKind, TaskState,
     Totals,
@@ -32,6 +34,9 @@ pub enum Message {
     PickSource,
     PickTarget,
     Tab(Tab),
+    SelectTask(TaskId),
+    DeleteTask(TaskId),
+    ClearHistory,
     FilesScrolled { offset: f32, viewport_h: f32 },
     RowSelected(EntryId),
 }
@@ -55,6 +60,8 @@ pub struct AppState {
     pub source: Option<PathBuf>,
     pub target: Option<PathBuf>,
     pub viewport_h: f32,
+    pub tasks: Vec<TaskSummary>,
+    pub selected: Option<TaskId>,
 }
 
 impl Default for AppState {
@@ -68,6 +75,8 @@ impl Default for AppState {
             source: None,
             target: None,
             viewport_h: 600.0,
+            tasks: Vec::new(),
+            selected: None,
         }
     }
 }
@@ -192,6 +201,9 @@ impl AppState {
                     task.state = state;
                     task.busy = !state.is_terminal();
                 }
+                if let Some(summary) = self.tasks.iter_mut().find(|task| task.id == task_id) {
+                    summary.state = state;
+                }
             }
             EngineEvent::ScanProgress {
                 task_id,
@@ -259,24 +271,45 @@ impl AppState {
                     };
                 }
             }
-            EngineEvent::TaskList { .. } => {}
-            EngineEvent::TaskSelected { .. } | EngineEvent::PreferencesChanged { .. } => {}
+            EngineEvent::TaskList { tasks } => {
+                self.tasks = tasks;
+                if let Some(selected) = self.selected
+                    && !self.tasks.iter().any(|task| task.id == selected)
+                {
+                    self.selected = None;
+                    self.task = None;
+                }
+            }
+            EngineEvent::TaskSelected { task_id } => {
+                self.selected = Some(task_id);
+                if self.task.as_ref().map(|task| task.id) != Some(task_id) {
+                    self.task = Some(TaskView {
+                        id: task_id,
+                        ..TaskView::default()
+                    });
+                }
+            }
+            EngineEvent::PreferencesChanged { .. } => {}
             EngineEvent::LogLine { line, .. } => {
                 self.error = Some(line);
             }
             EngineEvent::TaskFinished { task_id, outcome } => {
+                let new_state = match outcome {
+                    TaskOutcome::Success | TaskOutcome::CompletedWithErrors => TaskState::Done,
+                    TaskOutcome::Cancelled => TaskState::Cancelled,
+                    TaskOutcome::Failed => TaskState::Failed,
+                };
                 if let Some(task) = self.task.as_mut()
                     && task.id == task_id
                 {
-                    task.state = match outcome {
-                        TaskOutcome::Success | TaskOutcome::CompletedWithErrors => TaskState::Done,
-                        TaskOutcome::Cancelled => TaskState::Cancelled,
-                        TaskOutcome::Failed => TaskState::Failed,
-                    };
+                    task.state = new_state;
                     task.busy = false;
                     if outcome == TaskOutcome::CompletedWithErrors && self.error.is_none() {
                         self.error = Some("Completed with errors".to_string());
                     }
+                }
+                if let Some(summary) = self.tasks.iter_mut().find(|task| task.id == task_id) {
+                    summary.state = new_state;
                 }
             }
         }
@@ -292,12 +325,16 @@ impl Default for App {
 impl App {
     pub fn new() -> Self {
         match open_engine() {
-            Ok(engine) => Self {
-                engine: Some(engine),
-                state: initial_state(),
-                fatal: None,
-                pending_start: false,
-            },
+            Ok(engine) => {
+                let _ = engine.recover();
+                let _ = engine.load_preferences();
+                Self {
+                    engine: Some(engine),
+                    state: initial_state(),
+                    fatal: None,
+                    pending_start: false,
+                }
+            }
             Err(error) => Self {
                 engine: None,
                 state: initial_state(),
@@ -319,6 +356,11 @@ impl App {
                     {
                         let _ = engine.start(task.id);
                         state.pending_start = false;
+                    }
+                    if state.state.selected.is_none() && !state.state.tasks.is_empty() {
+                        let id = state.state.tasks[0].id;
+                        state.state.selected = Some(id);
+                        let _ = engine.load_task(id);
                     }
                 }
             }
@@ -366,6 +408,22 @@ impl App {
             }
             Message::Tab(tab) => {
                 state.state.tab = tab;
+            }
+            Message::SelectTask(id) => {
+                state.state.selected = Some(id);
+                if let Some(engine) = &state.engine {
+                    let _ = engine.load_task(id);
+                }
+            }
+            Message::DeleteTask(id) => {
+                if let Some(engine) = &state.engine {
+                    let _ = engine.delete_task(id);
+                }
+            }
+            Message::ClearHistory => {
+                if let Some(engine) = &state.engine {
+                    let _ = engine.clear_history();
+                }
             }
             Message::PickSource => {
                 if let Some(path) = rfd::FileDialog::new().pick_folder() {
@@ -548,7 +606,33 @@ fn toolbar(state: &AppState) -> Element<'_, Message> {
 }
 
 fn sidebar_view(state: &AppState) -> Element<'_, Message> {
-    let mut content = column![text("Tasks").size(14)].spacing(8);
+    let mut content = column![text("Tasks").size(14)].spacing(6);
+    for task in &state.tasks {
+        let selected = state.selected == Some(task.id);
+        let label = format!("{}  #{}", state_label(task.state), task.id);
+        let mut entry = button(text(label).size(12)).width(Length::Fill);
+        if !selected {
+            entry = entry.on_press(Message::SelectTask(task.id));
+        }
+        content = content.push(entry);
+    }
+    if state.tasks.is_empty() {
+        content = content.push(text("No tasks yet").size(12));
+    }
+    if let Some(selected) = state.selected {
+        let terminal = state
+            .tasks
+            .iter()
+            .find(|task| task.id == selected)
+            .map(|task| task.state.is_terminal())
+            .unwrap_or(false);
+        if terminal {
+            content =
+                content.push(button("Delete selected").on_press(Message::DeleteTask(selected)));
+        }
+    }
+    content = content.push(button("Clear history").on_press(Message::ClearHistory));
+
     if let Some(task) = &state.task {
         content = content.push(
             container(
@@ -571,8 +655,6 @@ fn sidebar_view(state: &AppState) -> Element<'_, Message> {
             )
             .padding(8),
         );
-    } else {
-        content = content.push(text("No tasks yet").size(12));
     }
     if let Some(source) = &state.source {
         content = content.push(text(format!("From: {}", source.display())).size(11));
@@ -580,7 +662,7 @@ fn sidebar_view(state: &AppState) -> Element<'_, Message> {
     if let Some(target) = &state.target {
         content = content.push(text(format!("To: {}", target.display())).size(11));
     }
-    content.into()
+    scrollable(content).height(Length::Fill).into()
 }
 
 fn tabs() -> Element<'static, Message> {
