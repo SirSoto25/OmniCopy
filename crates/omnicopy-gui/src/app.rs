@@ -3,7 +3,7 @@ use crate::single_instance::{InstanceLock, LockError};
 use crate::theme;
 use iced::widget::{button, checkbox, column, container, progress_bar, row, scrollable, text};
 use iced::{Alignment, Element, Length, Subscription, Task, Theme};
-use omnicopy_core::checksum::extension_for;
+use omnicopy_core::checksum::{extension_for, parse_from_clipboard};
 use omnicopy_core::engine::{
     ConflictFile, EngineEvent, EngineHandle, EntrySnapshot, TaskOutcome, TaskSummary, spawn,
 };
@@ -600,16 +600,16 @@ impl App {
                 }
             }
             Message::ClipboardRead { task_id, text } => {
-                if let Some(engine) = &state.engine {
-                    let extension = text
-                        .split('.')
-                        .next_back()
-                        .map(|part| part.to_string())
-                        .unwrap_or_default();
-                    let file = std::env::temp_dir()
-                        .join(format!("omnicopy-clipboard.{extension}.checksum"));
+                if let Some(engine) = &state.engine
+                    && let Some((algorithm, _entries)) = parse_from_clipboard(&text)
+                {
+                    let file = std::env::temp_dir().join("omnicopy-clipboard.checksum");
                     if std::fs::write(&file, text).is_ok() {
-                        let _ = engine.verify_checksum_file(task_id, file);
+                        let _ = engine.verify_checksum_file_with_algorithm(
+                            task_id,
+                            file,
+                            Some(algorithm),
+                        );
                     }
                 }
             }

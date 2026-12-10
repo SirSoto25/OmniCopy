@@ -2,6 +2,8 @@ use omnicopy_core::checksum::{
     algorithm_for_extension, extension_for, parse, parse_from_clipboard, render,
 };
 use omnicopy_core::model::HashAlgorithm;
+use std::fs;
+use tempfile::tempdir;
 
 #[test]
 fn extensions_round_trip() {
@@ -64,4 +66,28 @@ fn clipboard_detects_algorithm() {
     assert_eq!(entries[0].relative_path, "a.txt");
 
     assert!(parse_from_clipboard("hello world").is_none());
+}
+
+#[test]
+fn checksum_file_round_trip_with_verdict() {
+    use omnicopy_core::checksum::verify_text;
+    let dir = tempdir().unwrap();
+    let src = dir.path().join("src");
+    fs::create_dir_all(&src).unwrap();
+    fs::write(src.join("a.txt"), b"abc").unwrap();
+    let text = render(
+        HashAlgorithm::Sha256,
+        &[(
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad".to_string(),
+            "src/a.txt".to_string(),
+        )],
+    );
+    let verdict = verify_text(&text, dir.path(), HashAlgorithm::Sha256).unwrap();
+    assert_eq!(verdict.checked, 1);
+    assert!(!verdict.failed());
+
+    fs::write(src.join("a.txt"), b"abd").unwrap();
+    let verdict = verify_text(&text, dir.path(), HashAlgorithm::Sha256).unwrap();
+    assert_eq!(verdict.mismatched, 1);
+    assert!(verdict.failed());
 }

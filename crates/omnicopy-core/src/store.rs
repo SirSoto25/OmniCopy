@@ -542,6 +542,15 @@ impl Store {
         Ok(())
     }
 
+    pub fn reset_verify_entries(&mut self, task_id: TaskId) -> Result<(), StoreError> {
+        self.conn.execute(
+            "update file_entries set status = 'pending'
+             where task_id = ?1 and kind = 'file'",
+            [task_id],
+        )?;
+        Ok(())
+    }
+
     pub fn reset_writing(&mut self, task_id: TaskId) -> Result<(), StoreError> {
         self.conn.execute(
             "update file_target_states set status = 'pending'

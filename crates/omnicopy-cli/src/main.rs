@@ -71,6 +71,9 @@ enum Command {
         target: PathBuf,
         #[arg(long)]
         source: Option<PathBuf>,
+        /// Detection order: file extension, --hash, then SHA-256 for a bare 64-hex hash
+        #[arg(short = 'a', long, hide = true, value_name = "HASH")]
+        algorithm: Option<String>,
         #[arg(long, hide = true)]
         data_dir: Option<PathBuf>,
     },
@@ -134,6 +137,27 @@ fn options(cli: &Cli) -> CopyOptions {
         options.threads = threads.max(1);
     }
     options
+}
+
+fn validate(cli: &Cli) -> Result<(), String> {
+    if let Some(hash) = &cli.hash
+        && algorithm(hash).is_none()
+    {
+        return Err(format!(
+            "unknown hash '{hash}' (crc32, md5, sha1, sha256, blake3)"
+        ));
+    }
+    if let Command::Verify {
+        algorithm: Some(name),
+        ..
+    } = &cli.command
+        && algorithm(name).is_none()
+    {
+        return Err(format!(
+            "unknown algorithm '{name}' (crc32, md5, sha1, sha256, blake3)"
+        ));
+    }
+    Ok(())
 }
 
 fn event_json(event: &EngineEvent) -> serde_json::Value {
@@ -258,6 +282,10 @@ fn main() -> ExitCode {
             return ExitCode::from(1);
         }
     };
+    if let Err(error) = validate(&cli) {
+        eprintln!("{error}");
+        return ExitCode::from(1);
+    }
     let data_dir = match data_dir(&cli) {
         Some(dir) => dir,
         None => match directories::ProjectDirs::from("dev", "OmniCopy", "OmniCopy") {
@@ -334,30 +362,41 @@ fn main() -> ExitCode {
         Command::Verify {
             checksum_file,
             target,
-            source,
             ..
         } => {
-            let sources = vec![source.clone().unwrap_or_else(|| target.clone())];
-            let task = NewTask {
-                kind: TaskKind::Test,
-                sources,
-                targets: vec![target.clone()],
-                options: options(&cli),
-                path_mode: PathMode::AppendName,
-            };
-            let id = match engine.create_task(task) {
-                Ok(id) => id,
+            let algorithm = cli.hash.as_deref().and_then(algorithm);
+            match engine.verify_checksum_file_at(
+                0,
+                checksum_file.clone(),
+                algorithm,
+                Some(target.clone()),
+            ) {
+                Ok(verdict) => {
+                    if cli.json {
+                        println!(
+                            "{}",
+                            serde_json::json!({
+                                "event": "ChecksumVerdict",
+                                "checked": verdict.checked,
+                                "mismatched": verdict.mismatched,
+                                "missing": verdict.missing,
+                                "parse_error": verdict.parse_error,
+                                "root": target,
+                            })
+                        );
+                    } else {
+                        eprintln!(
+                            "checksum verification: {} checked, {} mismatched, {} missing",
+                            verdict.checked, verdict.mismatched, verdict.missing
+                        );
+                    }
+                    ExitCode::from(if verdict.failed() { 2 } else { 0 })
+                }
                 Err(error) => {
                     eprintln!("{error}");
-                    return ExitCode::from(1);
+                    ExitCode::from(1)
                 }
-            };
-            let scanned = run_task(&engine, id, &cli);
-            if scanned > 2 {
-                return ExitCode::from(scanned);
             }
-            let _ = engine.verify_checksum_file(id, checksum_file.clone());
-            ExitCode::from(if scanned == 2 { 2 } else { 0 })
         }
         Command::SaveHashes { sources, out, .. } => {
             let task = NewTask {

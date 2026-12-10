@@ -1,4 +1,4 @@
-use crate::checksum;
+use crate::checksum::{self, ChecksumVerdict};
 use crate::conflict::{ConflictDecision, FileMeta, decide, free_name};
 use crate::copy::{CopyControl, CopyError, copy_file};
 use crate::hash::{hash_file, verify_file};
@@ -78,6 +78,9 @@ enum Command {
     VerifyChecksumFile {
         task_id: TaskId,
         path: PathBuf,
+        algorithm: Option<HashAlgorithm>,
+        root: Option<PathBuf>,
+        reply: Sender<Result<ChecksumVerdict, String>>,
     },
     Pause(TaskId),
     Resume(TaskId),
@@ -113,6 +116,10 @@ enum Internal {
         entry_id: EntryId,
         target_id: TargetId,
         dest_path: PathBuf,
+    },
+    LogLine {
+        task_id: TaskId,
+        line: String,
     },
     Progress {
         task_id: TaskId,
@@ -235,9 +242,40 @@ impl EngineHandle {
     }
 
     pub fn verify_checksum_file(&self, task_id: TaskId, path: PathBuf) -> Result<(), EngineError> {
+        self.verify_checksum_file_with_algorithm(task_id, path, None)
+            .map(|_| ())
+    }
+
+    pub fn verify_checksum_file_with_algorithm(
+        &self,
+        task_id: TaskId,
+        path: PathBuf,
+        algorithm: Option<HashAlgorithm>,
+    ) -> Result<ChecksumVerdict, EngineError> {
+        self.verify_checksum_file_at(task_id, path, algorithm, None)
+    }
+
+    pub fn verify_checksum_file_at(
+        &self,
+        task_id: TaskId,
+        path: PathBuf,
+        algorithm: Option<HashAlgorithm>,
+        root: Option<PathBuf>,
+    ) -> Result<ChecksumVerdict, EngineError> {
+        let (reply, response) = crossbeam_channel::bounded(1);
         self.commands
-            .send(Command::VerifyChecksumFile { task_id, path })
-            .map_err(|_| EngineError::Stopped)
+            .send(Command::VerifyChecksumFile {
+                task_id,
+                path,
+                algorithm,
+                root,
+                reply,
+            })
+            .map_err(|_| EngineError::Stopped)?;
+        response
+            .recv_timeout(Duration::from_secs(120))
+            .map_err(|_| EngineError::Timeout)?
+            .map_err(EngineError::Engine)
     }
 
     pub fn export_report(
@@ -380,6 +418,7 @@ pub fn spawn(store: Store, _platform: Arc<dyn PlatformOps>) -> Result<EngineHand
                 active: None,
                 scanning: None,
                 shutting_down: false,
+                last_verdict: None,
             };
             engine.run();
             drop(keepalive);
@@ -403,6 +442,7 @@ struct Engine {
     active: Option<TaskId>,
     scanning: Option<TaskId>,
     shutting_down: bool,
+    last_verdict: Option<ChecksumVerdict>,
 }
 
 impl Engine {
@@ -491,8 +531,15 @@ impl Engine {
                 algorithm,
                 from_source,
             } => self.save_checksums(task_id, path, algorithm, from_source),
-            Command::VerifyChecksumFile { task_id, path } => {
-                self.verify_checksum_file(task_id, path)
+            Command::VerifyChecksumFile {
+                task_id,
+                path,
+                algorithm,
+                root,
+                reply,
+            } => {
+                self.verify_checksum_file_with(task_id, path, algorithm, root);
+                let _ = reply.send(Ok(self.last_verdict.unwrap_or_default()));
             }
             Command::ExportReport {
                 task_id,
@@ -856,6 +903,7 @@ impl Engine {
             return;
         }
         let _ = self.store.set_task_kind(task_id, TaskKind::Verify);
+        let _ = self.store.reset_verify_entries(task_id);
         let targets = self.store.targets(task_id).unwrap_or_default();
         self.tasks.insert(
             task_id,
@@ -1106,55 +1154,43 @@ impl Engine {
         }
     }
 
-    fn verify_checksum_file(&mut self, task_id: TaskId, path: PathBuf) {
-        let Ok(task) = self.store.task(task_id) else {
-            return;
-        };
-        let Ok(text) = fs::read_to_string(&path) else {
-            self.emit(EngineEvent::LogLine {
-                task_id,
-                line: format!("could not read {}", path.display()),
-            });
-            return;
-        };
-        let algorithm = path
-            .extension()
-            .and_then(|extension| checksum::algorithm_for_extension(&extension.to_string_lossy()))
-            .unwrap_or(task.options.algorithm);
-        let entries = match checksum::parse(&text, algorithm) {
-            Ok(entries) => entries,
+    fn verify_checksum_file_with(
+        &mut self,
+        task_id: TaskId,
+        path: PathBuf,
+        algorithm: Option<HashAlgorithm>,
+        root: Option<PathBuf>,
+    ) {
+        let root = root
+            .or_else(|| {
+                self.store
+                    .task(task_id)
+                    .ok()
+                    .and_then(|task| task.targets.first().cloned())
+            })
+            .unwrap_or_default();
+        match checksum::verify_file_at(&path, &root, algorithm) {
+            Ok(verdict) => {
+                self.last_verdict = Some(verdict);
+                self.emit(EngineEvent::LogLine {
+                    task_id,
+                    line: format!(
+                        "checksum verification: {} checked, {} mismatched, {} missing",
+                        verdict.checked, verdict.mismatched, verdict.missing
+                    ),
+                });
+            }
             Err(error) => {
+                self.last_verdict = Some(ChecksumVerdict {
+                    parse_error: true,
+                    ..ChecksumVerdict::default()
+                });
                 self.emit(EngineEvent::LogLine {
                     task_id,
                     line: format!("invalid checksum file: {error}"),
                 });
-                return;
-            }
-        };
-        let target = task.targets.first().cloned().unwrap_or_default();
-        let mut mismatched = 0u32;
-        let mut missing = 0u32;
-        for entry in entries {
-            let candidate = target.join(&entry.relative_path);
-            let outcome = verify_file(
-                &candidate,
-                &entry.hash,
-                algorithm,
-                &CopyControl::default().cancel,
-            );
-            match outcome {
-                Ok(true) => {}
-                Ok(false) => mismatched += 1,
-                Err(_) => missing += 1,
             }
         }
-        self.emit(EngineEvent::LogLine {
-            task_id,
-            line: format!(
-                "checksum verification: {} mismatched, {} missing",
-                mismatched, missing
-            ),
-        });
     }
 
     fn persist_entry_update(&mut self, task_id: TaskId, snapshot: &EntrySnapshot) {
@@ -1211,6 +1247,9 @@ impl Engine {
                 });
             }
             Internal::ScanDone { task_id, result } => self.handle_scan_done(task_id, result),
+            Internal::LogLine { task_id, line } => {
+                self.emit(EngineEvent::LogLine { task_id, line })
+            }
             Internal::EntryUpdated {
                 task_id,
                 entry: snapshot,
@@ -1443,10 +1482,11 @@ fn file_meta(metadata: &fs::Metadata) -> FileMeta {
     }
 }
 
-fn run_test(
+fn run_test_entries(
     task_id: TaskId,
     entries: &[StoredEntry],
     control: &CopyControl,
+    algorithm: HashAlgorithm,
     tx: &Sender<Internal>,
 ) {
     let mut failed = 0u32;
@@ -1460,12 +1500,7 @@ fn run_test(
             });
             return;
         }
-        match hash_file(
-            &entry.source_path,
-            HashAlgorithm::Sha256,
-            &control.cancel,
-            |_| {},
-        ) {
+        match hash_file(&entry.source_path, algorithm, &control.cancel, |_| {}) {
             Ok(hash) => {
                 done += 1;
                 let _ = tx.send(Internal::EntryUpdated {
@@ -1501,10 +1536,114 @@ fn run_test(
     let _ = done;
 }
 
+fn run_test_sources(
+    task_id: TaskId,
+    task: &TaskRecord,
+    control: &CopyControl,
+    tx: &Sender<Internal>,
+) {
+    let mut failed = 0u32;
+    let mut seen = std::collections::HashSet::new();
+    for root in &task.sources {
+        let scan_target = root.parent().unwrap_or(std::path::Path::new("."));
+        let scanned = match scan_task(
+            std::slice::from_ref(root),
+            scan_target,
+            task.path_mode,
+            &control.cancel,
+            |_| {},
+        ) {
+            Ok(scanned) => scanned,
+            Err(error) => {
+                failed += 1;
+                let _ = tx.send(Internal::LogLine {
+                    task_id,
+                    line: error.to_string(),
+                });
+                continue;
+            }
+        };
+        for entry in scanned
+            .entries
+            .iter()
+            .filter(|entry| entry.kind == EntryKind::File)
+        {
+            if control.cancel.is_cancelled() {
+                let _ = tx.send(Internal::Finished {
+                    task_id,
+                    outcome: TaskOutcome::Cancelled,
+                    error: None,
+                });
+                return;
+            }
+            if !seen.insert(entry.source_path.clone()) {
+                continue;
+            }
+            let stored = StoredEntry {
+                id: 0,
+                task_id,
+                source_root: entry.source_root.clone(),
+                source_path: entry.source_path.clone(),
+                relative_path: entry.relative_path.clone(),
+                kind: entry.kind,
+                size: entry.size,
+                mtime_ms: entry.mtime_ms,
+                status: EntryStatus::Pending,
+                source_hash: None,
+                error_message: None,
+                targets: Vec::new(),
+            };
+            match hash_file(
+                &entry.source_path,
+                task.options.algorithm,
+                &control.cancel,
+                |_| {},
+            ) {
+                Ok(hash) => {
+                    let _ = tx.send(Internal::EntryUpdated {
+                        task_id,
+                        entry: updated_snapshot(
+                            &stored,
+                            EntryStatus::Tested,
+                            Some(hash),
+                            None,
+                            None,
+                        ),
+                    });
+                }
+                Err(error) => {
+                    failed += 1;
+                    let _ = tx.send(Internal::EntryUpdated {
+                        task_id,
+                        entry: updated_snapshot(
+                            &stored,
+                            EntryStatus::Error,
+                            None,
+                            None,
+                            Some(error.to_string()),
+                        ),
+                    });
+                }
+            }
+        }
+    }
+    let outcome = if failed > 0 {
+        TaskOutcome::CompletedWithErrors
+    } else {
+        TaskOutcome::Success
+    };
+    let _ = tx.send(Internal::Finished {
+        task_id,
+        outcome,
+        error: (failed > 0).then(|| format!("{failed} items could not be read")),
+    });
+}
+
 fn run_verify(
     task_id: TaskId,
     entries: &[StoredEntry],
     control: &CopyControl,
+    algorithm: HashAlgorithm,
     tx: &Sender<Internal>,
 ) {
     let mut failed = 0u32;
@@ -1522,11 +1661,12 @@ fn run_verify(
             continue;
         };
         let Some(expected) = entry.source_hash.as_deref() else {
+            failed += 1;
             let _ = tx.send(Internal::EntryUpdated {
                 task_id,
                 entry: updated_snapshot(
                     entry,
-                    EntryStatus::Skipped,
+                    EntryStatus::Error,
                     None,
                     None,
                     Some("no source hash to compare".to_string()),
@@ -1534,12 +1674,7 @@ fn run_verify(
             });
             continue;
         };
-        match verify_file(
-            &destination,
-            expected,
-            HashAlgorithm::Sha256,
-            &control.cancel,
-        ) {
+        match verify_file(&destination, expected, algorithm, &control.cancel) {
             Ok(true) => {
                 let _ = tx.send(Internal::EntryUpdated {
                     task_id,
@@ -1639,12 +1774,16 @@ fn run_entries(
     conflict_lock: Arc<Mutex<()>>,
     tx: Sender<Internal>,
 ) {
+    if task.kind == TaskKind::Test && task.targets.is_empty() {
+        run_test_sources(task_id, &task, &control, &tx);
+        return;
+    }
     if task.kind == TaskKind::Test {
-        run_test(task_id, &entries, &control, &tx);
+        run_test_entries(task_id, &entries, &control, task.options.algorithm, &tx);
         return;
     }
     if task.kind == TaskKind::Verify {
-        run_verify(task_id, &entries, &control, &tx);
+        run_verify(task_id, &entries, &control, task.options.algorithm, &tx);
         return;
     }
     let mut failed = 0u32;
