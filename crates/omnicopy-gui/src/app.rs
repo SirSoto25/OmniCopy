@@ -6,8 +6,8 @@ use omnicopy_core::engine::{
     EngineEvent, EngineHandle, EntrySnapshot, TaskOutcome, TaskSummary, spawn,
 };
 use omnicopy_core::model::{
-    CopyOptions, EntryId, EntryKind, EntryStatus, NewTask, PathMode, TaskId, TaskKind, TaskState,
-    Totals,
+    EntryId, EntryKind, EntryStatus, HashAlgorithm, NewTask, PathMode, Preferences, TaskId,
+    TaskKind, TaskState, Totals,
 };
 use omnicopy_core::platform::SystemPlatform;
 use omnicopy_core::store::Store;
@@ -37,6 +37,10 @@ pub enum Message {
     SelectTask(TaskId),
     DeleteTask(TaskId),
     ClearHistory,
+    CycleThreads,
+    CycleHash,
+    CycleHistory,
+    SavePreferences,
     FilesScrolled { offset: f32, viewport_h: f32 },
     RowSelected(EntryId),
 }
@@ -62,6 +66,8 @@ pub struct AppState {
     pub viewport_h: f32,
     pub tasks: Vec<TaskSummary>,
     pub selected: Option<TaskId>,
+    pub preferences: Preferences,
+    pub preferences_draft: Preferences,
 }
 
 impl Default for AppState {
@@ -77,6 +83,8 @@ impl Default for AppState {
             viewport_h: 600.0,
             tasks: Vec::new(),
             selected: None,
+            preferences: Preferences::default(),
+            preferences_draft: Preferences::default(),
         }
     }
 }
@@ -289,7 +297,11 @@ impl AppState {
                     });
                 }
             }
-            EngineEvent::PreferencesChanged { .. } => {}
+            EngineEvent::PreferencesChanged { preferences } => {
+                self.verify_after_copy = preferences.verify_after_copy;
+                self.preferences = preferences.clone();
+                self.preferences_draft = preferences;
+            }
             EngineEvent::LogLine { line, .. } => {
                 self.error = Some(line);
             }
@@ -400,7 +412,27 @@ impl App {
                 }
             }
             Message::ToggleVerify => {
-                state.state.verify_after_copy = !state.state.verify_after_copy;
+                state.state.preferences_draft.verify_after_copy =
+                    !state.state.preferences_draft.verify_after_copy;
+                state.state.verify_after_copy = state.state.preferences_draft.verify_after_copy;
+            }
+            Message::CycleThreads => {
+                state.state.preferences_draft.threads =
+                    next_threads(state.state.preferences_draft.threads);
+            }
+            Message::CycleHash => {
+                state.state.preferences_draft.algorithm =
+                    next_hash(state.state.preferences_draft.algorithm);
+            }
+            Message::CycleHistory => {
+                state.state.preferences_draft.history_days =
+                    next_history(state.state.preferences_draft.history_days);
+            }
+            Message::SavePreferences => {
+                state.state.preferences = state.state.preferences_draft.clone();
+                if let Some(engine) = &state.engine {
+                    let _ = engine.set_preferences(state.state.preferences.clone());
+                }
             }
             Message::FilesScrolled { offset, viewport_h } => {
                 state.state.file_scroll_y = offset.max(0.0);
@@ -462,6 +494,7 @@ impl App {
             .spacing(12)
             .height(Length::Fill)
             .into(),
+            Tab::Options => options_view(&state.state),
             _ => container(text("This tab lands in M2")).padding(24).into(),
         };
         let main = column![tabs(), content]
@@ -533,10 +566,7 @@ fn create_task_from_selection(app: &mut App) -> bool {
         kind: TaskKind::Copy,
         sources: vec![source],
         targets: vec![target],
-        options: CopyOptions {
-            verify_after_copy: app.state.verify_after_copy,
-            ..CopyOptions::default()
-        },
+        options: app.state.preferences_draft.copy_options(),
         path_mode: PathMode::AppendName,
     };
     match engine.create_task(task) {
@@ -585,7 +615,7 @@ fn toolbar(state: &AppState) -> Element<'_, Message> {
             button("Source").on_press(Message::PickSource),
             button("Target").on_press(Message::PickTarget),
             button("Start").on_press_maybe(control.can_start().then_some(Message::Start)),
-            button(if state.verify_after_copy {
+            button(if state.preferences_draft.verify_after_copy {
                 "Verify: on"
             } else {
                 "Verify: off"
@@ -738,7 +768,8 @@ fn operation_panel(state: &AppState) -> Element<'_, Message> {
             button("Skip").on_press_maybe(control.can_skip().then_some(Message::Skip)),
             button("Stop").on_press_maybe(control.can_stop().then_some(Message::Stop)),
             row![
-                checkbox(state.verify_after_copy).on_toggle(|_| Message::ToggleVerify),
+                checkbox(state.preferences_draft.verify_after_copy)
+                    .on_toggle(|_| Message::ToggleVerify),
                 text("Verify").size(12),
             ]
             .spacing(4),
@@ -750,6 +781,76 @@ fn operation_panel(state: &AppState) -> Element<'_, Message> {
     .spacing(10)
     .padding(16)
     .into()
+}
+
+fn options_view(state: &AppState) -> Element<'_, Message> {
+    let draft = &state.preferences_draft;
+    column![
+        text("Preferences").size(18),
+        row![
+            checkbox(draft.verify_after_copy).on_toggle(|_| Message::ToggleVerify),
+            text("Verify after copy").size(13),
+        ]
+        .spacing(6)
+        .align_y(Alignment::Center),
+        button(text(format!("Threads: {}", draft.threads))).on_press(Message::CycleThreads),
+        button(text(format!("Hash: {}", hash_label(draft.algorithm)))).on_press(Message::CycleHash),
+        button(text(format!(
+            "History: {}",
+            history_label(draft.history_days)
+        )))
+        .on_press(Message::CycleHistory),
+        button("Save preferences").on_press(Message::SavePreferences),
+        text("These defaults apply to new tasks; a running task keeps its options.").size(12),
+    ]
+    .spacing(12)
+    .padding(16)
+    .into()
+}
+
+fn next_threads(current: usize) -> usize {
+    match current {
+        1 => 2,
+        2 => 4,
+        4 => 8,
+        _ => 1,
+    }
+}
+
+fn next_hash(current: HashAlgorithm) -> HashAlgorithm {
+    match current {
+        HashAlgorithm::Crc32 => HashAlgorithm::Md5,
+        HashAlgorithm::Md5 => HashAlgorithm::Sha1,
+        HashAlgorithm::Sha1 => HashAlgorithm::Sha256,
+        HashAlgorithm::Sha256 => HashAlgorithm::Blake3,
+        HashAlgorithm::Blake3 => HashAlgorithm::Crc32,
+    }
+}
+
+fn next_history(current: u32) -> u32 {
+    match current {
+        0 => 1,
+        1 => 7,
+        _ => 0,
+    }
+}
+
+fn hash_label(algorithm: HashAlgorithm) -> &'static str {
+    match algorithm {
+        HashAlgorithm::Crc32 => "CRC32",
+        HashAlgorithm::Md5 => "MD5",
+        HashAlgorithm::Sha1 => "SHA1",
+        HashAlgorithm::Sha256 => "SHA256",
+        HashAlgorithm::Blake3 => "BLAKE3",
+    }
+}
+
+fn history_label(days: u32) -> &'static str {
+    match days {
+        0 => "Forever",
+        1 => "1 day",
+        _ => "1 week",
+    }
 }
 
 fn state_label(state: TaskState) -> &'static str {
