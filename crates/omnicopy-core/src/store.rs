@@ -555,6 +555,19 @@ impl Store {
         Ok(())
     }
 
+    pub fn set_task_options(
+        &mut self,
+        id: TaskId,
+        options: &CopyOptions,
+    ) -> Result<(), StoreError> {
+        let value = serde_json::to_string(options)?;
+        self.conn.execute(
+            "update tasks set options = ?1 where id = ?2",
+            params![value, id],
+        )?;
+        Ok(())
+    }
+
     pub fn set_history_expiry(
         &mut self,
         id: TaskId,

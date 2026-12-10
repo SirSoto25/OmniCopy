@@ -309,6 +309,7 @@ impl AppState {
                 self.preferences = preferences.clone();
                 self.preferences_draft = preferences;
             }
+            EngineEvent::ConflictRequested { .. } => {}
             EngineEvent::LogLine { line, .. } => {
                 self.error = Some(line);
             }
