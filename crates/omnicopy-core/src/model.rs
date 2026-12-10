@@ -1,0 +1,252 @@
+use serde::{Deserialize, Serialize};
+use std::path::PathBuf;
+
+pub type TaskId = i64;
+pub type EntryId = i64;
+pub type TargetId = i64;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TaskKind {
+    Copy,
+    Move,
+    Test,
+    Verify,
+    Delete,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TaskState {
+    Queued,
+    Scanning,
+    Running,
+    Paused,
+    Stopping,
+    Verifying,
+    Done,
+    Failed,
+    Cancelled,
+}
+
+impl TaskState {
+    pub fn is_terminal(self) -> bool {
+        matches!(self, Self::Done | Self::Failed | Self::Cancelled)
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Queued => "queued",
+            Self::Scanning => "scanning",
+            Self::Running => "running",
+            Self::Paused => "paused",
+            Self::Stopping => "stopping",
+            Self::Verifying => "verifying",
+            Self::Done => "done",
+            Self::Failed => "failed",
+            Self::Cancelled => "cancelled",
+        }
+    }
+
+    pub fn from_db(value: &str) -> Self {
+        match value {
+            "scanning" => Self::Scanning,
+            "running" => Self::Running,
+            "paused" => Self::Paused,
+            "stopping" => Self::Stopping,
+            "verifying" => Self::Verifying,
+            "done" => Self::Done,
+            "failed" => Self::Failed,
+            "cancelled" => Self::Cancelled,
+            _ => Self::Queued,
+        }
+    }
+}
+
+impl EntryStatus {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Pending => "pending",
+            Self::Reading => "reading",
+            Self::Writing => "writing",
+            Self::Copied => "copied",
+            Self::Tested => "tested",
+            Self::Verified => "verified",
+            Self::Moved => "moved",
+            Self::Skipped => "skipped",
+            Self::Error => "error",
+            Self::ScanError => "scan_error",
+            Self::Deleted => "deleted",
+            Self::Mismatch => "mismatch",
+            Self::Partial => "partial",
+        }
+    }
+
+    pub fn from_db(value: &str) -> Self {
+        match value {
+            "reading" => Self::Reading,
+            "writing" => Self::Writing,
+            "copied" => Self::Copied,
+            "tested" => Self::Tested,
+            "verified" => Self::Verified,
+            "moved" => Self::Moved,
+            "skipped" => Self::Skipped,
+            "error" => Self::Error,
+            "scan_error" => Self::ScanError,
+            "deleted" => Self::Deleted,
+            "mismatch" => Self::Mismatch,
+            "partial" => Self::Partial,
+            _ => Self::Pending,
+        }
+    }
+}
+
+impl EntryKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::File => "file",
+            Self::Dir => "dir",
+            Self::Symlink => "symlink",
+        }
+    }
+
+    pub fn from_db(value: &str) -> Self {
+        match value {
+            "dir" => Self::Dir,
+            "symlink" => Self::Symlink,
+            _ => Self::File,
+        }
+    }
+}
+
+impl TaskKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Copy => "copy",
+            Self::Move => "move",
+            Self::Test => "test",
+            Self::Verify => "verify",
+            Self::Delete => "delete",
+        }
+    }
+
+    pub fn from_db(value: &str) -> Self {
+        match value {
+            "move" => Self::Move,
+            "test" => Self::Test,
+            "verify" => Self::Verify,
+            "delete" => Self::Delete,
+            _ => Self::Copy,
+        }
+    }
+}
+
+impl PathMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::AppendName => "append_name",
+            Self::AppendSourcePath => "append_source_path",
+        }
+    }
+
+    pub fn from_db(value: &str) -> Self {
+        match value {
+            "append_source_path" => Self::AppendSourcePath,
+            _ => Self::AppendName,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EntryStatus {
+    Pending,
+    Reading,
+    Writing,
+    Copied,
+    Tested,
+    Verified,
+    Moved,
+    Skipped,
+    Error,
+    ScanError,
+    Deleted,
+    Mismatch,
+    Partial,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EntryKind {
+    File,
+    Dir,
+    Symlink,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HashAlgorithm {
+    Crc32,
+    Md5,
+    Sha1,
+    Sha256,
+    Blake3,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PathMode {
+    AppendName,
+    AppendSourcePath,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CopyOptions {
+    pub chunk_bytes: usize,
+    pub buffers_per_worker: usize,
+    pub threads: usize,
+    pub verify_after_copy: bool,
+    pub algorithm: HashAlgorithm,
+    pub overwrite: bool,
+}
+
+impl Default for CopyOptions {
+    fn default() -> Self {
+        Self {
+            chunk_bytes: 1 << 20,
+            buffers_per_worker: 2,
+            threads: 4,
+            verify_after_copy: true,
+            algorithm: HashAlgorithm::Sha256,
+            overwrite: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct NewTask {
+    pub kind: TaskKind,
+    pub sources: Vec<PathBuf>,
+    pub targets: Vec<PathBuf>,
+    pub options: CopyOptions,
+    pub path_mode: PathMode,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct EntryDraft {
+    pub source_root: PathBuf,
+    pub source_path: PathBuf,
+    pub relative_path: PathBuf,
+    pub kind: EntryKind,
+    pub size: u64,
+    pub mtime_ms: Option<i64>,
+    pub attributes: Option<String>,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Totals {
+    pub files: u64,
+    pub folders: u64,
+    pub bytes: u64,
+}
