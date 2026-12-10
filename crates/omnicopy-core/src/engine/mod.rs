@@ -1,19 +1,20 @@
-pub mod event;
-
-pub use event::{EngineEvent, EntrySnapshot, TaskOutcome};
-
 use crate::copy::{CopyControl, CopyError, copy_file};
 use crate::hash::{hash_file, verify_file};
 use crate::model::{EntryKind, EntryStatus, NewTask, TaskId, TaskState};
 use crate::platform::PlatformOps;
 use crate::scan::{ScanError, Scanned, scan_task};
-use crate::store::{Store, StoreError, StoredEntry, TargetRecord};
+use crate::store::{Store, StoreError, StoredEntry, TargetRecord, TaskRecord};
 use crossbeam_channel::{Receiver, Sender, select, unbounded};
 use std::collections::HashMap;
 use std::fs;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicU64, Ordering};
 use std::thread::{self, JoinHandle};
-use std::time::Duration;
+use std::time::{Duration, Instant};
+
+pub mod event;
+
+pub use event::{EngineEvent, EntrySnapshot, TaskOutcome};
 
 #[derive(Debug, thiserror::Error)]
 pub enum EngineError {
@@ -29,6 +30,10 @@ enum Command {
     CreateTask(NewTask),
     Start(TaskId),
     CancelScan(TaskId),
+    Pause(TaskId),
+    Resume(TaskId),
+    Stop(TaskId),
+    SkipCurrent(TaskId),
     Shutdown,
 }
 
@@ -53,6 +58,8 @@ enum Internal {
         files_done: u32,
         files_skipped: u32,
         files_failed: u32,
+        speed_bps: f64,
+        eta_secs: Option<u64>,
     },
     Finished {
         task_id: TaskId,
@@ -65,6 +72,8 @@ struct TaskControl {
     control: CopyControl,
     targets: Vec<TargetRecord>,
     start_requested: bool,
+    skip_target: Arc<AtomicI64>,
+    current_entry: Arc<AtomicI64>,
 }
 
 pub struct EngineHandle {
@@ -89,6 +98,30 @@ impl EngineHandle {
     pub fn cancel_scan(&self, id: TaskId) -> Result<(), EngineError> {
         self.commands
             .send(Command::CancelScan(id))
+            .map_err(|_| EngineError::Stopped)
+    }
+
+    pub fn pause(&self, id: TaskId) -> Result<(), EngineError> {
+        self.commands
+            .send(Command::Pause(id))
+            .map_err(|_| EngineError::Stopped)
+    }
+
+    pub fn resume(&self, id: TaskId) -> Result<(), EngineError> {
+        self.commands
+            .send(Command::Resume(id))
+            .map_err(|_| EngineError::Stopped)
+    }
+
+    pub fn stop(&self, id: TaskId) -> Result<(), EngineError> {
+        self.commands
+            .send(Command::Stop(id))
+            .map_err(|_| EngineError::Stopped)
+    }
+
+    pub fn skip_current(&self, id: TaskId) -> Result<(), EngineError> {
+        self.commands
+            .send(Command::SkipCurrent(id))
             .map_err(|_| EngineError::Stopped)
     }
 
@@ -162,6 +195,7 @@ impl Engine {
                     Ok(Command::Shutdown) => {
                         for control in self.tasks.values() {
                             control.control.cancel.cancel();
+                            control.control.pause.resume();
                         }
                         break;
                     }
@@ -184,8 +218,13 @@ impl Engine {
             Command::CancelScan(id) => {
                 if let Some(control) = self.tasks.get(&id) {
                     control.control.cancel.cancel();
+                    control.control.pause.resume();
                 }
             }
+            Command::Pause(id) => self.pause_task(id),
+            Command::Resume(id) => self.resume_task(id),
+            Command::Stop(id) => self.stop_task(id),
+            Command::SkipCurrent(id) => self.skip_current(id),
             Command::Shutdown => {}
         }
     }
@@ -211,6 +250,8 @@ impl Engine {
                 control: CopyControl::default(),
                 targets: created.targets,
                 start_requested: false,
+                skip_target: Arc::new(AtomicI64::new(-1)),
+                current_entry: Arc::new(AtomicI64::new(-1)),
             },
         );
         self.emit(EngineEvent::TaskCreated {
@@ -260,6 +301,55 @@ impl Engine {
         }
     }
 
+    fn pause_task(&mut self, task_id: TaskId) {
+        if self.active != Some(task_id) {
+            return;
+        }
+        if let Some(control) = self.tasks.get(&task_id) {
+            control.control.pause.pause();
+        }
+        let _ = self.store.set_task_state(task_id, TaskState::Paused);
+        self.emit(EngineEvent::TaskStateChanged {
+            task_id,
+            state: TaskState::Paused,
+        });
+    }
+
+    fn resume_task(&mut self, task_id: TaskId) {
+        if self.active != Some(task_id) {
+            return;
+        }
+        if let Some(control) = self.tasks.get(&task_id) {
+            control.control.pause.resume();
+        }
+        let _ = self.store.set_task_state(task_id, TaskState::Running);
+        self.emit(EngineEvent::TaskStateChanged {
+            task_id,
+            state: TaskState::Running,
+        });
+    }
+
+    fn stop_task(&mut self, task_id: TaskId) {
+        if let Some(control) = self.tasks.get(&task_id) {
+            control.control.cancel.cancel();
+            control.control.pause.resume();
+        }
+        let _ = self.store.set_task_state(task_id, TaskState::Stopping);
+        self.emit(EngineEvent::TaskStateChanged {
+            task_id,
+            state: TaskState::Stopping,
+        });
+    }
+
+    fn skip_current(&mut self, task_id: TaskId) {
+        if let Some(control) = self.tasks.get(&task_id) {
+            let current = control.current_entry.load(Ordering::Relaxed);
+            if current >= 0 {
+                control.skip_target.store(current, Ordering::Relaxed);
+            }
+        }
+    }
+
     fn run_task(&mut self, task_id: TaskId) {
         if self.active.is_some() {
             return;
@@ -276,6 +366,8 @@ impl Engine {
             Err(_) => return,
         };
         let copy_control = control.control.clone();
+        let skip_target = control.skip_target.clone();
+        let current_entry = control.current_entry.clone();
         let tx = self.internal_tx.clone();
         if let Some(control) = self.tasks.get_mut(&task_id) {
             control.start_requested = false;
@@ -286,7 +378,17 @@ impl Engine {
             state: TaskState::Running,
         });
         self.active = Some(task_id);
-        thread::spawn(move || run_entries(task_id, task, entries, copy_control, tx));
+        thread::spawn(move || {
+            run_entries(
+                task_id,
+                task,
+                entries,
+                copy_control,
+                skip_target,
+                current_entry,
+                tx,
+            )
+        });
     }
 
     fn handle_internal(&mut self, internal: Internal) {
@@ -343,6 +445,8 @@ impl Engine {
                 files_done,
                 files_skipped,
                 files_failed,
+                speed_bps,
+                eta_secs,
             } => {
                 self.emit(EngineEvent::Progress {
                     task_id,
@@ -351,6 +455,8 @@ impl Engine {
                     files_done,
                     files_skipped,
                     files_failed,
+                    speed_bps,
+                    eta_secs,
                 });
             }
             Internal::Finished {
@@ -476,23 +582,22 @@ fn updated_snapshot(
 
 fn run_entries(
     task_id: TaskId,
-    task: crate::store::TaskRecord,
+    task: TaskRecord,
     entries: Vec<StoredEntry>,
     control: CopyControl,
+    skip_target: Arc<AtomicI64>,
+    current_entry: Arc<AtomicI64>,
     tx: Sender<Internal>,
 ) {
-    let mut bytes_done = 0u64;
-    let mut files_done = 0u32;
-    let mut files_skipped = 0u32;
-    let mut files_failed = 0u32;
+    let mut failed = 0u32;
 
     for entry in entries.iter().filter(|entry| entry.kind == EntryKind::Dir) {
         if entry.error_message.is_some() || entry.status == EntryStatus::ScanError {
-            files_failed += 1;
+            failed += 1;
             continue;
         }
         let Some(destination) = entry.targets.first().map(|target| target.dest_path.clone()) else {
-            files_failed += 1;
+            failed += 1;
             continue;
         };
         match fs::create_dir_all(&destination) {
@@ -503,7 +608,7 @@ fn run_entries(
                 });
             }
             Err(error) => {
-                files_failed += 1;
+                failed += 1;
                 let _ = tx.send(Internal::EntryUpdated {
                     task_id,
                     entry: updated_snapshot(
@@ -518,129 +623,233 @@ fn run_entries(
         }
     }
 
+    let bytes_done = Arc::new(AtomicU64::new(0));
+    let files_done = Arc::new(AtomicU32::new(0));
+    let files_skipped = Arc::new(AtomicU32::new(0));
+    let files_failed = Arc::new(AtomicU32::new(failed));
+    let bytes_total = task.totals.bytes;
+    let started = Instant::now();
+
+    let (queue_tx, queue_rx) = unbounded::<StoredEntry>();
+    let mut file_count = 0usize;
     for entry in entries.iter().filter(|entry| entry.kind == EntryKind::File) {
         if entry.error_message.is_some() || entry.status == EntryStatus::ScanError {
-            files_failed += 1;
+            files_failed.fetch_add(1, Ordering::Relaxed);
             continue;
         }
-        let Some(destination) = entry.targets.first().map(|target| target.dest_path.clone()) else {
-            files_failed += 1;
-            continue;
-        };
-        let _ = tx.send(Internal::EntryUpdated {
-            task_id,
-            entry: updated_snapshot(entry, EntryStatus::Writing, None, None, None),
-        });
+        if queue_tx.send(entry.clone()).is_ok() {
+            file_count += 1;
+        }
+    }
+    drop(queue_tx);
 
-        let outcome = copy_file(
-            &entry.source_path,
-            &destination,
-            &task.options,
-            &control,
-            &|| false,
-            |_| {},
-        );
+    let stop_report = Arc::new(AtomicBool::new(false));
+    let reporter = {
+        let tx = tx.clone();
+        let stop = stop_report.clone();
+        let bytes = bytes_done.clone();
+        let done_count = files_done.clone();
+        let skipped_count = files_skipped.clone();
+        let failed_count = files_failed.clone();
+        thread::spawn(move || {
+            let mut last_bytes = 0u64;
+            let mut last_at = Instant::now();
+            while !stop.load(Ordering::Relaxed) {
+                thread::sleep(Duration::from_millis(100));
+                let now = Instant::now();
+                let done = bytes.load(Ordering::Relaxed);
+                let elapsed = now.duration_since(last_at).as_secs_f64();
+                let speed = if elapsed > 0.0 {
+                    done.saturating_sub(last_bytes) as f64 / elapsed
+                } else {
+                    0.0
+                };
+                last_bytes = done;
+                last_at = now;
+                let remaining = bytes_total.saturating_sub(done);
+                let eta = if speed > 1.0 {
+                    Some((remaining as f64 / speed).round() as u64)
+                } else {
+                    None
+                };
+                let _ = tx.send(Internal::Progress {
+                    task_id,
+                    bytes_done: done,
+                    bytes_total,
+                    files_done: done_count.load(Ordering::Relaxed),
+                    files_skipped: skipped_count.load(Ordering::Relaxed),
+                    files_failed: failed_count.load(Ordering::Relaxed),
+                    speed_bps: speed,
+                    eta_secs: eta,
+                });
+            }
+        })
+    };
 
-        match outcome {
-            Ok(outcome) => {
-                let mut target_hash = None;
-                let mut status = EntryStatus::Copied;
-                if task.options.verify_after_copy {
-                    match verify_file(
-                        &destination,
-                        &outcome.source_hash,
-                        task.options.algorithm,
-                        &control.cancel,
-                    ) {
-                        Ok(true) => {
-                            status = EntryStatus::Verified;
-                            target_hash = Some(outcome.source_hash.clone());
-                        }
-                        Ok(false) => {
-                            status = EntryStatus::Mismatch;
-                            target_hash = hash_file(
+    let worker_count = task.options.threads.max(1).min(file_count.max(1));
+    let mut workers = Vec::with_capacity(worker_count);
+    for _ in 0..worker_count {
+        let receiver = queue_rx.clone();
+        let options = task.options.clone();
+        let worker_control = control.clone();
+        let worker_skip = skip_target.clone();
+        let worker_current = current_entry.clone();
+        let worker_bytes = bytes_done.clone();
+        let worker_done = files_done.clone();
+        let worker_skipped = files_skipped.clone();
+        let worker_failed = files_failed.clone();
+        let worker_tx = tx.clone();
+        workers.push(thread::spawn(move || {
+            while let Ok(entry) = receiver.recv() {
+                if worker_control.cancel.is_cancelled() {
+                    break;
+                }
+                let Some(destination) =
+                    entry.targets.first().map(|target| target.dest_path.clone())
+                else {
+                    worker_failed.fetch_add(1, Ordering::Relaxed);
+                    continue;
+                };
+                worker_current.store(entry.id, Ordering::Relaxed);
+                let _ = worker_tx.send(Internal::EntryUpdated {
+                    task_id,
+                    entry: updated_snapshot(&entry, EntryStatus::Writing, None, None, None),
+                });
+                let result = copy_file(
+                    &entry.source_path,
+                    &destination,
+                    &options,
+                    &worker_control,
+                    &|| worker_skip.load(Ordering::Relaxed) == entry.id,
+                    |_| {},
+                );
+                worker_current.store(-1, Ordering::Relaxed);
+
+                match result {
+                    Ok(outcome) => {
+                        let mut status = EntryStatus::Copied;
+                        let mut target_hash = None;
+                        if options.verify_after_copy {
+                            match verify_file(
                                 &destination,
-                                task.options.algorithm,
-                                &control.cancel,
-                                |_| {},
-                            )
-                            .ok();
+                                &outcome.source_hash,
+                                options.algorithm,
+                                &worker_control.cancel,
+                            ) {
+                                Ok(true) => {
+                                    status = EntryStatus::Verified;
+                                    target_hash = Some(outcome.source_hash.clone());
+                                }
+                                Ok(false) => {
+                                    status = EntryStatus::Mismatch;
+                                    target_hash = hash_file(
+                                        &destination,
+                                        options.algorithm,
+                                        &worker_control.cancel,
+                                        |_| {},
+                                    )
+                                    .ok();
+                                }
+                                Err(error) => {
+                                    worker_failed.fetch_add(1, Ordering::Relaxed);
+                                    let _ = worker_tx.send(Internal::EntryUpdated {
+                                        task_id,
+                                        entry: updated_snapshot(
+                                            &entry,
+                                            EntryStatus::Error,
+                                            Some(outcome.source_hash),
+                                            None,
+                                            Some(error.to_string()),
+                                        ),
+                                    });
+                                    continue;
+                                }
+                            }
                         }
-                        Err(error) => {
-                            status = EntryStatus::Error;
-                            let _ = tx.send(Internal::EntryUpdated {
-                                task_id,
-                                entry: updated_snapshot(
-                                    entry,
-                                    status,
-                                    Some(outcome.source_hash.clone()),
-                                    None,
-                                    Some(error.to_string()),
-                                ),
-                            });
-                            files_failed += 1;
-                            continue;
+                        worker_bytes.fetch_add(outcome.bytes, Ordering::Relaxed);
+                        if matches!(status, EntryStatus::Copied | EntryStatus::Verified) {
+                            worker_done.fetch_add(1, Ordering::Relaxed);
+                        } else {
+                            worker_failed.fetch_add(1, Ordering::Relaxed);
                         }
+                        let _ = worker_tx.send(Internal::EntryUpdated {
+                            task_id,
+                            entry: updated_snapshot(
+                                &entry,
+                                status,
+                                Some(outcome.source_hash),
+                                target_hash,
+                                None,
+                            ),
+                        });
+                    }
+                    Err(CopyError::Cancelled) => break,
+                    Err(CopyError::Skipped) => {
+                        worker_skipped.fetch_add(1, Ordering::Relaxed);
+                        let _ = worker_tx.send(Internal::EntryUpdated {
+                            task_id,
+                            entry: updated_snapshot(&entry, EntryStatus::Skipped, None, None, None),
+                        });
+                    }
+                    Err(error) => {
+                        worker_failed.fetch_add(1, Ordering::Relaxed);
+                        let _ = worker_tx.send(Internal::EntryUpdated {
+                            task_id,
+                            entry: updated_snapshot(
+                                &entry,
+                                EntryStatus::Error,
+                                None,
+                                None,
+                                Some(error.to_string()),
+                            ),
+                        });
                     }
                 }
-                bytes_done += outcome.bytes;
-                if matches!(status, EntryStatus::Copied | EntryStatus::Verified) {
-                    files_done += 1;
-                } else {
-                    files_failed += 1;
-                }
-                let _ = tx.send(Internal::EntryUpdated {
-                    task_id,
-                    entry: updated_snapshot(
-                        entry,
-                        status,
-                        Some(outcome.source_hash),
-                        target_hash,
-                        None,
-                    ),
-                });
+                let _ = worker_skip.compare_exchange(
+                    entry.id,
+                    -1,
+                    Ordering::Relaxed,
+                    Ordering::Relaxed,
+                );
             }
-            Err(CopyError::Cancelled) => {
-                let _ = tx.send(Internal::Finished {
-                    task_id,
-                    outcome: TaskOutcome::Cancelled,
-                    error: None,
-                });
-                return;
-            }
-            Err(CopyError::Skipped) => {
-                files_skipped += 1;
-                let _ = tx.send(Internal::EntryUpdated {
-                    task_id,
-                    entry: updated_snapshot(entry, EntryStatus::Skipped, None, None, None),
-                });
-            }
-            Err(error) => {
-                files_failed += 1;
-                let _ = tx.send(Internal::EntryUpdated {
-                    task_id,
-                    entry: updated_snapshot(
-                        entry,
-                        EntryStatus::Error,
-                        None,
-                        None,
-                        Some(error.to_string()),
-                    ),
-                });
-            }
-        }
-
-        let _ = tx.send(Internal::Progress {
-            task_id,
-            bytes_done,
-            bytes_total: task.totals.bytes,
-            files_done,
-            files_skipped,
-            files_failed,
-        });
+        }));
     }
+    drop(queue_rx);
 
-    let outcome = if files_failed > 0 {
+    for worker in workers {
+        let _ = worker.join();
+    }
+    stop_report.store(true, Ordering::Relaxed);
+    let _ = reporter.join();
+
+    let cancelled = control.cancel.is_cancelled();
+    let done = bytes_done.load(Ordering::Relaxed);
+    let elapsed = started.elapsed().as_secs_f64();
+    let speed = if elapsed > 0.0 {
+        done as f64 / elapsed
+    } else {
+        0.0
+    };
+    let remaining = bytes_total.saturating_sub(done);
+    let eta = if speed > 1.0 {
+        Some((remaining as f64 / speed).round() as u64)
+    } else {
+        Some(0)
+    };
+    let _ = tx.send(Internal::Progress {
+        task_id,
+        bytes_done: done,
+        bytes_total,
+        files_done: files_done.load(Ordering::Relaxed),
+        files_skipped: files_skipped.load(Ordering::Relaxed),
+        files_failed: files_failed.load(Ordering::Relaxed),
+        speed_bps: speed,
+        eta_secs: eta,
+    });
+
+    let outcome = if cancelled {
+        TaskOutcome::Cancelled
+    } else if files_failed.load(Ordering::Relaxed) > 0 {
         TaskOutcome::CompletedWithErrors
     } else {
         TaskOutcome::Success

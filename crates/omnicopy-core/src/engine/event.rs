@@ -31,6 +31,8 @@ pub enum EngineEvent {
         files_done: u32,
         files_skipped: u32,
         files_failed: u32,
+        speed_bps: f64,
+        eta_secs: Option<u64>,
     },
     LogLine {
         task_id: TaskId,
