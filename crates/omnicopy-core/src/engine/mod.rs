@@ -1,3 +1,4 @@
+use crate::checksum;
 use crate::conflict::{ConflictDecision, FileMeta, decide, free_name};
 use crate::copy::{CopyControl, CopyError, copy_file};
 use crate::hash::{hash_file, verify_file};
@@ -68,6 +69,16 @@ enum Command {
         reply: Sender<Result<TaskId, String>>,
     },
     Verify(TaskId),
+    SaveChecksums {
+        task_id: TaskId,
+        path: PathBuf,
+        algorithm: HashAlgorithm,
+        from_source: bool,
+    },
+    VerifyChecksumFile {
+        task_id: TaskId,
+        path: PathBuf,
+    },
     Pause(TaskId),
     Resume(TaskId),
     Stop(TaskId),
@@ -203,6 +214,29 @@ impl EngineHandle {
     pub fn verify(&self, id: TaskId) -> Result<(), EngineError> {
         self.commands
             .send(Command::Verify(id))
+            .map_err(|_| EngineError::Stopped)
+    }
+
+    pub fn save_checksums(
+        &self,
+        task_id: TaskId,
+        path: PathBuf,
+        algorithm: HashAlgorithm,
+        from_source: bool,
+    ) -> Result<(), EngineError> {
+        self.commands
+            .send(Command::SaveChecksums {
+                task_id,
+                path,
+                algorithm,
+                from_source,
+            })
+            .map_err(|_| EngineError::Stopped)
+    }
+
+    pub fn verify_checksum_file(&self, task_id: TaskId, path: PathBuf) -> Result<(), EngineError> {
+        self.commands
+            .send(Command::VerifyChecksumFile { task_id, path })
             .map_err(|_| EngineError::Stopped)
     }
 
@@ -451,6 +485,15 @@ impl Engine {
             Command::RetryFailed(id) => self.retry_failed(id),
             Command::Test { sources, reply } => self.test_sources(sources, reply),
             Command::Verify(id) => self.verify_task(id),
+            Command::SaveChecksums {
+                task_id,
+                path,
+                algorithm,
+                from_source,
+            } => self.save_checksums(task_id, path, algorithm, from_source),
+            Command::VerifyChecksumFile { task_id, path } => {
+                self.verify_checksum_file(task_id, path)
+            }
             Command::ExportReport {
                 task_id,
                 path,
@@ -1000,6 +1043,118 @@ impl Engine {
             )
         });
         self.runners.insert(task_id, handle);
+    }
+
+    fn save_checksums(
+        &mut self,
+        task_id: TaskId,
+        path: PathBuf,
+        algorithm: HashAlgorithm,
+        from_source: bool,
+    ) {
+        let Ok(task) = self.store.task(task_id) else {
+            return;
+        };
+        let entries = self.store.entries(task_id).unwrap_or_default();
+        let root = match (from_source, task.sources.first(), task.targets.first()) {
+            (true, Some(source), _) => task
+                .sources
+                .first()
+                .and_then(|source| source.parent().map(Path::to_path_buf))
+                .unwrap_or_else(|| source.clone()),
+            (false, _, Some(target)) => target.clone(),
+            _ => PathBuf::new(),
+        };
+        let mut lines = Vec::new();
+        for entry in entries.iter().filter(|entry| entry.kind == EntryKind::File) {
+            let relative = entry
+                .relative_path
+                .strip_prefix(&root)
+                .map(Path::to_path_buf)
+                .unwrap_or_else(|_| entry.relative_path.clone());
+            let hash = if from_source {
+                hash_file(
+                    &entry.source_path,
+                    algorithm,
+                    &CopyControl::default().cancel,
+                    |_| {},
+                )
+                .ok()
+            } else {
+                entry.source_hash.clone()
+            };
+            if let Some(hash) = hash {
+                lines.push((hash, relative.display().to_string()));
+            }
+        }
+        match fs::write(&path, checksum::render(algorithm, &lines)) {
+            Ok(()) => {
+                let _ = self.store.set_checksum_file(task_id, algorithm, &path);
+                self.emit(EngineEvent::LogLine {
+                    task_id,
+                    line: format!(
+                        "checksums written to {} ({} files)",
+                        path.display(),
+                        lines.len()
+                    ),
+                });
+            }
+            Err(error) => self.emit(EngineEvent::LogLine {
+                task_id,
+                line: format!("could not write checksums: {error}"),
+            }),
+        }
+    }
+
+    fn verify_checksum_file(&mut self, task_id: TaskId, path: PathBuf) {
+        let Ok(task) = self.store.task(task_id) else {
+            return;
+        };
+        let Ok(text) = fs::read_to_string(&path) else {
+            self.emit(EngineEvent::LogLine {
+                task_id,
+                line: format!("could not read {}", path.display()),
+            });
+            return;
+        };
+        let algorithm = path
+            .extension()
+            .and_then(|extension| checksum::algorithm_for_extension(&extension.to_string_lossy()))
+            .unwrap_or(task.options.algorithm);
+        let entries = match checksum::parse(&text, algorithm) {
+            Ok(entries) => entries,
+            Err(error) => {
+                self.emit(EngineEvent::LogLine {
+                    task_id,
+                    line: format!("invalid checksum file: {error}"),
+                });
+                return;
+            }
+        };
+        let target = task.targets.first().cloned().unwrap_or_default();
+        let mut mismatched = 0u32;
+        let mut missing = 0u32;
+        for entry in entries {
+            let candidate = target.join(&entry.relative_path);
+            let outcome = verify_file(
+                &candidate,
+                &entry.hash,
+                algorithm,
+                &CopyControl::default().cancel,
+            );
+            match outcome {
+                Ok(true) => {}
+                Ok(false) => mismatched += 1,
+                Err(_) => missing += 1,
+            }
+        }
+        self.emit(EngineEvent::LogLine {
+            task_id,
+            line: format!(
+                "checksum verification: {} mismatched, {} missing",
+                mismatched, missing
+            ),
+        });
     }
 
     fn persist_entry_update(&mut self, task_id: TaskId, snapshot: &EntrySnapshot) {

@@ -318,6 +318,18 @@ impl Default for Preferences {
     }
 }
 
+impl HashAlgorithm {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Crc32 => "crc32",
+            Self::Md5 => "md5",
+            Self::Sha1 => "sha1",
+            Self::Sha256 => "sha256",
+            Self::Blake3 => "blake3",
+        }
+    }
+}
+
 fn default_overwrite_policy() -> ConflictPolicy {
     ConflictPolicy::Overwrite
 }

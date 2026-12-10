@@ -433,6 +433,24 @@ impl Store {
         Ok(())
     }
 
+    pub fn set_checksum_file(
+        &mut self,
+        task_id: TaskId,
+        algorithm: HashAlgorithm,
+        path: &Path,
+    ) -> Result<(), StoreError> {
+        self.conn.execute(
+            "insert into checksum_files (task_id, algorithm, path, created_at) values (?1, ?2, ?3, ?4)",
+            params![
+                task_id,
+                algorithm.as_str(),
+                path_to_string(path),
+                now_ms()
+            ],
+        )?;
+        Ok(())
+    }
+
     pub fn set_task_kind(&mut self, id: TaskId, kind: TaskKind) -> Result<(), StoreError> {
         self.conn.execute(
             "update tasks set kind = ?1 where id = ?2",
