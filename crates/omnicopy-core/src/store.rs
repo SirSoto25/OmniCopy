@@ -547,6 +547,21 @@ impl Store {
             .collect::<Result<Vec<_>, _>>()?;
         ids.into_iter().map(|id| self.task(id)).collect()
     }
+
+    pub fn targets(&self, task_id: TaskId) -> Result<Vec<TargetRecord>, StoreError> {
+        let mut stmt = self.conn.prepare(
+            "select id, path from task_targets where task_id = ?1 order by position, id",
+        )?;
+        let targets = stmt
+            .query_map([task_id], |row| {
+                Ok(TargetRecord {
+                    id: row.get(0)?,
+                    path: PathBuf::from(row.get::<_, String>(1)?),
+                })
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(targets)
+    }
 }
 
 fn path_to_string(path: &Path) -> String {

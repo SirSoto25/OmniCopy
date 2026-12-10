@@ -39,8 +39,12 @@ fn blocking_task(root: &std::path::Path, name: &str) -> NewTask {
 fn cancelling_a_queued_task_keeps_the_active_one_running() {
     let dir = tempdir().unwrap();
     let engine = spawn(Store::open_in_memory().unwrap(), Arc::new(SystemPlatform)).unwrap();
-    let first = engine.create_task(blocking_task(dir.path(), "first")).unwrap();
-    let second = engine.create_task(small_task(dir.path(), "second")).unwrap();
+    let first = engine
+        .create_task(blocking_task(dir.path(), "first"))
+        .unwrap();
+    let second = engine
+        .create_task(small_task(dir.path(), "second"))
+        .unwrap();
 
     loop {
         match engine.next_event(Duration::from_secs(20)).unwrap() {

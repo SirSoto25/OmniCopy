@@ -40,6 +40,7 @@ enum Command {
     Resume(TaskId),
     Stop(TaskId),
     SkipCurrent(TaskId),
+    Recover,
     Shutdown,
 }
 
@@ -115,6 +116,12 @@ impl EngineHandle {
     pub fn cancel_task(&self, id: TaskId) -> Result<(), EngineError> {
         self.commands
             .send(Command::CancelTask(id))
+            .map_err(|_| EngineError::Stopped)
+    }
+
+    pub fn recover(&self) -> Result<(), EngineError> {
+        self.commands
+            .send(Command::Recover)
             .map_err(|_| EngineError::Stopped)
     }
 
@@ -254,6 +261,7 @@ impl Engine {
                 }
             }
             Command::CancelTask(id) => self.cancel_task(id),
+            Command::Recover => self.recover(),
             Command::Pause(id) => self.pause_task(id),
             Command::Resume(id) => self.resume_task(id),
             Command::Stop(id) => self.stop_task(id),
@@ -262,11 +270,7 @@ impl Engine {
         }
     }
 
-    fn create_task(
-        &mut self,
-        task: NewTask,
-        reply: Sender<Result<TaskId, String>>,
-    ) {
+    fn create_task(&mut self, task: NewTask, reply: Sender<Result<TaskId, String>>) {
         if task.targets.is_empty() {
             let _ = reply.send(Err("a task needs at least one target".to_string()));
             return;
@@ -389,17 +393,75 @@ impl Engine {
     }
 
     fn resume_task(&mut self, task_id: TaskId) {
-        if self.active != Some(task_id) {
+        if self.active == Some(task_id) {
+            if let Some(control) = self.tasks.get(&task_id) {
+                control.control.pause.resume();
+            }
+            let _ = self.store.set_task_state(task_id, TaskState::Running);
+            self.emit(EngineEvent::TaskStateChanged {
+                task_id,
+                state: TaskState::Running,
+            });
             return;
         }
-        if let Some(control) = self.tasks.get(&task_id) {
-            control.control.pause.resume();
+        if self.active.is_some() || self.scanning.is_some() {
+            return;
         }
-        let _ = self.store.set_task_state(task_id, TaskState::Running);
-        self.emit(EngineEvent::TaskStateChanged {
-            task_id,
-            state: TaskState::Running,
-        });
+        let state = self.store.task(task_id).map(|task| task.state);
+        if matches!(state, Ok(TaskState::Paused)) {
+            self.start_runner(task_id);
+        }
+    }
+
+    fn recover(&mut self) {
+        let _ = self.store.purge_history(now_ms());
+        let tasks = self.store.recoverable_tasks().unwrap_or_default();
+        let mut changed: Vec<(TaskId, TaskState)> = Vec::new();
+        let mut cancelled: Vec<TaskId> = Vec::new();
+        for task in tasks {
+            let _ = self.store.reset_writing(task.id);
+            let new_state = match task.state {
+                TaskState::Scanning => TaskState::Cancelled,
+                TaskState::Running | TaskState::Stopping => TaskState::Paused,
+                state => state,
+            };
+            if new_state != task.state {
+                let _ = self.store.set_task_state(task.id, new_state);
+                changed.push((task.id, new_state));
+            }
+            if new_state == TaskState::Cancelled {
+                let _ = self
+                    .store
+                    .set_task_error(task.id, Some("interrupted during scan"));
+                cancelled.push(task.id);
+            }
+            if matches!(new_state, TaskState::Paused | TaskState::Queued)
+                && !self.tasks.contains_key(&task.id)
+            {
+                let targets = self.store.targets(task.id).unwrap_or_default();
+                self.tasks.insert(
+                    task.id,
+                    TaskControl {
+                        control: CopyControl::default(),
+                        targets,
+                        start_requested: false,
+                        skip_target: Arc::new(AtomicI64::new(-1)),
+                        current_entry: Arc::new(AtomicI64::new(-1)),
+                    },
+                );
+            }
+        }
+        for (task_id, state) in changed {
+            self.emit(EngineEvent::TaskStateChanged { task_id, state });
+        }
+        for task_id in cancelled {
+            self.emit(EngineEvent::TaskFinished {
+                task_id,
+                outcome: TaskOutcome::Cancelled,
+            });
+        }
+        self.emit_task_list();
+        self.start_next();
     }
 
     fn cancel_task(&mut self, task_id: TaskId) {
@@ -438,7 +500,8 @@ impl Engine {
         }
     }
 
-    fn stop_task(&mut self, task_id: TaskId) {        let state = self.store.task(task_id).map(|task| task.state).ok();
+    fn stop_task(&mut self, task_id: TaskId) {
+        let state = self.store.task(task_id).map(|task| task.state).ok();
         match state {
             Some(TaskState::Scanning) => {
                 if let Some(control) = self.tasks.get(&task_id) {
@@ -716,7 +779,8 @@ fn now_ms() -> i64 {
         .unwrap_or(0)
 }
 
-fn snapshot_of(entry: &StoredEntry) -> EntrySnapshot {    EntrySnapshot {
+fn snapshot_of(entry: &StoredEntry) -> EntrySnapshot {
+    EntrySnapshot {
         id: entry.id,
         relative_path: entry.relative_path.clone(),
         kind: entry.kind,
@@ -807,6 +871,14 @@ fn run_entries(
     let (queue_tx, queue_rx) = unbounded::<StoredEntry>();
     let mut file_count = 0usize;
     for entry in entries.iter().filter(|entry| entry.kind == EntryKind::File) {
+        if matches!(
+            entry.status,
+            EntryStatus::Copied | EntryStatus::Verified | EntryStatus::Moved | EntryStatus::Deleted
+        ) {
+            files_done.fetch_add(1, Ordering::Relaxed);
+            bytes_done.fetch_add(entry.size, Ordering::Relaxed);
+            continue;
+        }
         if entry.error_message.is_some() || entry.status == EntryStatus::ScanError {
             files_failed.fetch_add(1, Ordering::Relaxed);
             continue;
