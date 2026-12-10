@@ -123,6 +123,7 @@ fn deleting_a_task_cascades_to_entries_and_targets() {
     store
         .insert_entries(created.id, &created.targets, &[draft("a.txt")])
         .unwrap();
+    store.set_task_state(created.id, TaskState::Done).unwrap();
     store.delete_task(created.id).unwrap();
     assert!(store.task(created.id).is_err());
     assert!(store.entries(created.id).unwrap().is_empty());

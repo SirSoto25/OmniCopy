@@ -250,3 +250,33 @@ pub struct Totals {
     pub folders: u64,
     pub bytes: u64,
 }
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Preferences {
+    pub verify_after_copy: bool,
+    pub threads: usize,
+    pub algorithm: HashAlgorithm,
+    pub history_days: u32,
+}
+
+impl Default for Preferences {
+    fn default() -> Self {
+        Self {
+            verify_after_copy: true,
+            threads: 4,
+            algorithm: HashAlgorithm::Sha256,
+            history_days: 7,
+        }
+    }
+}
+
+impl Preferences {
+    pub fn copy_options(&self) -> CopyOptions {
+        CopyOptions {
+            verify_after_copy: self.verify_after_copy,
+            threads: self.threads,
+            algorithm: self.algorithm,
+            ..CopyOptions::default()
+        }
+    }
+}

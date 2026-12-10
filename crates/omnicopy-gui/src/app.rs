@@ -1,11 +1,14 @@
 use crate::format::{format_bytes, format_eta, format_speed};
+use crate::single_instance::{InstanceLock, LockError};
 use crate::theme;
-use iced::widget::{button, checkbox, column, container, progress_bar, row, text};
+use iced::widget::{button, checkbox, column, container, progress_bar, row, scrollable, text};
 use iced::{Alignment, Element, Length, Subscription, Task, Theme};
-use omnicopy_core::engine::{EngineEvent, EngineHandle, EntrySnapshot, TaskOutcome, spawn};
+use omnicopy_core::engine::{
+    EngineEvent, EngineHandle, EntrySnapshot, TaskOutcome, TaskSummary, spawn,
+};
 use omnicopy_core::model::{
-    CopyOptions, EntryId, EntryKind, EntryStatus, NewTask, PathMode, TaskId, TaskKind, TaskState,
-    Totals,
+    EntryId, EntryKind, EntryStatus, HashAlgorithm, NewTask, PathMode, Preferences, TaskId,
+    TaskKind, TaskState, Totals,
 };
 use omnicopy_core::platform::SystemPlatform;
 use omnicopy_core::store::Store;
@@ -15,9 +18,9 @@ use std::time::Duration;
 
 pub struct App {
     engine: Option<EngineHandle>,
+    _instance: Option<InstanceLock>,
     pub state: AppState,
     fatal: Option<String>,
-    pending_start: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -32,6 +35,14 @@ pub enum Message {
     PickSource,
     PickTarget,
     Tab(Tab),
+    SelectTask(TaskId),
+    DeleteTask(TaskId),
+    CancelTask(TaskId),
+    ClearHistory,
+    CycleThreads,
+    CycleHash,
+    CycleHistory,
+    SavePreferences,
     FilesScrolled { offset: f32, viewport_h: f32 },
     RowSelected(EntryId),
 }
@@ -55,6 +66,10 @@ pub struct AppState {
     pub source: Option<PathBuf>,
     pub target: Option<PathBuf>,
     pub viewport_h: f32,
+    pub tasks: Vec<TaskSummary>,
+    pub selected: Option<TaskId>,
+    pub preferences: Preferences,
+    pub preferences_draft: Preferences,
 }
 
 impl Default for AppState {
@@ -68,6 +83,10 @@ impl Default for AppState {
             source: None,
             target: None,
             viewport_h: 600.0,
+            tasks: Vec::new(),
+            selected: None,
+            preferences: Preferences::default(),
+            preferences_draft: Preferences::default(),
         }
     }
 }
@@ -192,6 +211,9 @@ impl AppState {
                     task.state = state;
                     task.busy = !state.is_terminal();
                 }
+                if let Some(summary) = self.tasks.iter_mut().find(|task| task.id == task_id) {
+                    summary.state = state;
+                }
             }
             EngineEvent::ScanProgress {
                 task_id,
@@ -259,22 +281,60 @@ impl AppState {
                     };
                 }
             }
+            EngineEvent::TaskList { tasks } => {
+                self.tasks = tasks;
+                if let Some(selected) = self.selected
+                    && !self.tasks.iter().any(|task| task.id == selected)
+                {
+                    self.selected = None;
+                    self.task = None;
+                }
+            }
+            EngineEvent::TaskSelected { task_id } => {
+                self.selected = Some(task_id);
+                if self.task.as_ref().map(|task| task.id) != Some(task_id) {
+                    self.task = Some(TaskView {
+                        id: task_id,
+                        ..TaskView::default()
+                    });
+                }
+                if let Some(summary) = self.tasks.iter().find(|task| task.id == task_id)
+                    && let Some(task) = self.task.as_mut()
+                {
+                    task.totals = summary.totals;
+                }
+            }
+            EngineEvent::PreferencesChanged { preferences } => {
+                self.verify_after_copy = preferences.verify_after_copy;
+                self.preferences = preferences.clone();
+                self.preferences_draft = preferences;
+            }
             EngineEvent::LogLine { line, .. } => {
                 self.error = Some(line);
             }
             EngineEvent::TaskFinished { task_id, outcome } => {
+                let new_state = match outcome {
+                    TaskOutcome::Success | TaskOutcome::CompletedWithErrors => TaskState::Done,
+                    TaskOutcome::Cancelled => TaskState::Cancelled,
+                    TaskOutcome::Failed => TaskState::Failed,
+                };
                 if let Some(task) = self.task.as_mut()
                     && task.id == task_id
                 {
-                    task.state = match outcome {
-                        TaskOutcome::Success | TaskOutcome::CompletedWithErrors => TaskState::Done,
-                        TaskOutcome::Cancelled => TaskState::Cancelled,
-                        TaskOutcome::Failed => TaskState::Failed,
-                    };
+                    task.state = new_state;
                     task.busy = false;
                     if outcome == TaskOutcome::CompletedWithErrors && self.error.is_none() {
                         self.error = Some("Completed with errors".to_string());
                     }
+                }
+                if let Some(summary) = self.tasks.iter_mut().find(|task| task.id == task_id) {
+                    summary.state = new_state;
+                }
+                if self.selected == Some(task_id)
+                    && self.tasks.iter().any(|task| task.id != task_id)
+                {
+                    self.selected = None;
+                    self.task = None;
                 }
             }
         }
@@ -290,17 +350,21 @@ impl Default for App {
 impl App {
     pub fn new() -> Self {
         match open_engine() {
-            Ok(engine) => Self {
-                engine: Some(engine),
-                state: initial_state(),
-                fatal: None,
-                pending_start: false,
-            },
+            Ok((engine, instance)) => {
+                let _ = engine.recover();
+                let _ = engine.load_preferences();
+                Self {
+                    engine: Some(engine),
+                    _instance: Some(instance),
+                    state: initial_state(),
+                    fatal: None,
+                }
+            }
             Err(error) => Self {
                 engine: None,
+                _instance: None,
                 state: initial_state(),
                 fatal: Some(error),
-                pending_start: false,
             },
         }
     }
@@ -312,28 +376,24 @@ impl App {
                     for event in engine.drain_events(10_000) {
                         state.state.apply_event(event);
                     }
-                    if state.pending_start
-                        && let Some(task) = &state.state.task
-                    {
-                        let _ = engine.start(task.id);
-                        state.pending_start = false;
+                    if state.state.selected.is_none() && !state.state.tasks.is_empty() {
+                        let id = state
+                            .state
+                            .tasks
+                            .iter()
+                            .find(|task| {
+                                matches!(task.state, TaskState::Scanning | TaskState::Running)
+                            })
+                            .or_else(|| state.state.tasks.first())
+                            .map(|task| task.id)
+                            .unwrap();
+                        state.state.selected = Some(id);
+                        let _ = engine.load_task(id);
                     }
                 }
             }
             Message::Start => {
-                let needs_new_task = state
-                    .state
-                    .task
-                    .as_ref()
-                    .map(|task| task.state.is_terminal())
-                    .unwrap_or(true);
-                if needs_new_task {
-                    if create_task_from_selection(state) {
-                        state.pending_start = true;
-                    }
-                } else if let (Some(engine), Some(task)) = (&state.engine, &state.state.task) {
-                    let _ = engine.start(task.id);
-                }
+                create_task_from_selection(state);
             }
             Message::Pause => {
                 if let (Some(engine), Some(task)) = (&state.engine, &state.state.task) {
@@ -356,7 +416,27 @@ impl App {
                 }
             }
             Message::ToggleVerify => {
-                state.state.verify_after_copy = !state.state.verify_after_copy;
+                state.state.preferences_draft.verify_after_copy =
+                    !state.state.preferences_draft.verify_after_copy;
+                state.state.verify_after_copy = state.state.preferences_draft.verify_after_copy;
+            }
+            Message::CycleThreads => {
+                state.state.preferences_draft.threads =
+                    next_threads(state.state.preferences_draft.threads);
+            }
+            Message::CycleHash => {
+                state.state.preferences_draft.algorithm =
+                    next_hash(state.state.preferences_draft.algorithm);
+            }
+            Message::CycleHistory => {
+                state.state.preferences_draft.history_days =
+                    next_history(state.state.preferences_draft.history_days);
+            }
+            Message::SavePreferences => {
+                state.state.preferences = state.state.preferences_draft.clone();
+                if let Some(engine) = &state.engine {
+                    let _ = engine.set_preferences(state.state.preferences.clone());
+                }
             }
             Message::FilesScrolled { offset, viewport_h } => {
                 state.state.file_scroll_y = offset.max(0.0);
@@ -364,6 +444,27 @@ impl App {
             }
             Message::Tab(tab) => {
                 state.state.tab = tab;
+            }
+            Message::SelectTask(id) => {
+                state.state.selected = Some(id);
+                if let Some(engine) = &state.engine {
+                    let _ = engine.load_task(id);
+                }
+            }
+            Message::DeleteTask(id) => {
+                if let Some(engine) = &state.engine {
+                    let _ = engine.delete_task(id);
+                }
+            }
+            Message::CancelTask(id) => {
+                if let Some(engine) = &state.engine {
+                    let _ = engine.cancel_task(id);
+                }
+            }
+            Message::ClearHistory => {
+                if let Some(engine) = &state.engine {
+                    let _ = engine.clear_history();
+                }
             }
             Message::PickSource => {
                 if let Some(path) = rfd::FileDialog::new().pick_folder() {
@@ -402,6 +503,7 @@ impl App {
             .spacing(12)
             .height(Length::Fill)
             .into(),
+            Tab::Options => options_view(&state.state),
             _ => container(text("This tab lands in M2")).padding(24).into(),
         };
         let main = column![tabs(), content]
@@ -459,28 +561,19 @@ fn create_task_from_selection(app: &mut App) -> bool {
         return false;
     };
     let (Some(source), Some(target)) = (app.state.source.clone(), app.state.target.clone()) else {
+        app.state.error = Some("Pick a source and a target first.".to_string());
         return false;
     };
-    if app
-        .state
-        .task
-        .as_ref()
-        .is_some_and(|task| !task.state.is_terminal())
-    {
-        return false;
-    }
     let task = NewTask {
         kind: TaskKind::Copy,
         sources: vec![source],
         targets: vec![target],
-        options: CopyOptions {
-            verify_after_copy: app.state.verify_after_copy,
-            ..CopyOptions::default()
-        },
+        options: app.state.preferences_draft.copy_options(),
         path_mode: PathMode::AppendName,
     };
     match engine.create_task(task) {
-        Ok(()) => {
+        Ok(_) => {
+            app.state.selected = None;
             app.state.task = None;
             app.state.error = None;
             true
@@ -492,24 +585,23 @@ fn create_task_from_selection(app: &mut App) -> bool {
     }
 }
 
-fn open_engine() -> Result<EngineHandle, String> {
+fn open_engine() -> Result<(EngineHandle, InstanceLock), String> {
     let dirs = directories::ProjectDirs::from("dev", "OmniCopy", "OmniCopy")
         .ok_or_else(|| "no data directory available".to_string())?;
     std::fs::create_dir_all(dirs.data_dir()).map_err(|error| error.to_string())?;
+    let instance = InstanceLock::acquire(&dirs.data_dir().join("omnicopy.lock")).map_err(
+        |error| match error {
+            LockError::AlreadyRunning => "OmniCopy is already running.".to_string(),
+            LockError::Io(error) => error.to_string(),
+        },
+    )?;
     let store =
         Store::open(&dirs.data_dir().join("omnicopy.db")).map_err(|error| error.to_string())?;
-    spawn(store, Arc::new(SystemPlatform)).map_err(|error| error.to_string())
+    let engine = spawn(store, Arc::new(SystemPlatform)).map_err(|error| error.to_string())?;
+    Ok((engine, instance))
 }
 
 fn toolbar(state: &AppState) -> Element<'_, Message> {
-    let control = ControlState::new(
-        state
-            .task
-            .as_ref()
-            .map(|task| task.state)
-            .unwrap_or(TaskState::Queued),
-        state.task.is_some(),
-    );
     let status = match &state.task {
         Some(task) => format!(
             "{}  {:.1}%  {}",
@@ -524,8 +616,8 @@ fn toolbar(state: &AppState) -> Element<'_, Message> {
             text("OmniCopy").size(20),
             button("Source").on_press(Message::PickSource),
             button("Target").on_press(Message::PickTarget),
-            button("Start").on_press_maybe(control.can_start().then_some(Message::Start)),
-            button(if state.verify_after_copy {
+            button("Start").on_press(Message::Start),
+            button(if state.preferences_draft.verify_after_copy {
                 "Verify: on"
             } else {
                 "Verify: off"
@@ -546,7 +638,39 @@ fn toolbar(state: &AppState) -> Element<'_, Message> {
 }
 
 fn sidebar_view(state: &AppState) -> Element<'_, Message> {
-    let mut content = column![text("Tasks").size(14)].spacing(8);
+    let mut content = column![text("Tasks").size(14)].spacing(6);
+    for task in &state.tasks {
+        let selected = state.selected == Some(task.id);
+        let label = format!("{}  #{}", state_label(task.state), task.id);
+        let mut entry = button(text(label).size(12)).width(Length::Fill);
+        if !selected {
+            entry = entry.on_press(Message::SelectTask(task.id));
+        }
+        content = content.push(entry);
+    }
+    if state.tasks.is_empty() {
+        content = content.push(text("No tasks yet").size(12));
+    }
+    if let Some(selected) = state.selected {
+        let selected_state = state
+            .tasks
+            .iter()
+            .find(|task| task.id == selected)
+            .map(|task| task.state);
+        match selected_state {
+            Some(state) if state.is_terminal() => {
+                content =
+                    content.push(button("Delete selected").on_press(Message::DeleteTask(selected)));
+            }
+            Some(_) => {
+                content =
+                    content.push(button("Cancel selected").on_press(Message::CancelTask(selected)));
+            }
+            None => {}
+        }
+    }
+    content = content.push(button("Clear history").on_press(Message::ClearHistory));
+
     if let Some(task) = &state.task {
         content = content.push(
             container(
@@ -569,8 +693,6 @@ fn sidebar_view(state: &AppState) -> Element<'_, Message> {
             )
             .padding(8),
         );
-    } else {
-        content = content.push(text("No tasks yet").size(12));
     }
     if let Some(source) = &state.source {
         content = content.push(text(format!("From: {}", source.display())).size(11));
@@ -578,14 +700,14 @@ fn sidebar_view(state: &AppState) -> Element<'_, Message> {
     if let Some(target) = &state.target {
         content = content.push(text(format!("To: {}", target.display())).size(11));
     }
-    content.into()
+    scrollable(content).height(Length::Fill).into()
 }
 
 fn tabs() -> Element<'static, Message> {
     row![
         button(text("File List")).on_press(Message::Tab(Tab::FileList)),
         button(text("Target")),
-        button(text("Options")),
+        button(text("Options")).on_press(Message::Tab(Tab::Options)),
         button(text("Status")),
         button(text("Log")),
     ]
@@ -654,7 +776,8 @@ fn operation_panel(state: &AppState) -> Element<'_, Message> {
             button("Skip").on_press_maybe(control.can_skip().then_some(Message::Skip)),
             button("Stop").on_press_maybe(control.can_stop().then_some(Message::Stop)),
             row![
-                checkbox(state.verify_after_copy).on_toggle(|_| Message::ToggleVerify),
+                checkbox(state.preferences_draft.verify_after_copy)
+                    .on_toggle(|_| Message::ToggleVerify),
                 text("Verify").size(12),
             ]
             .spacing(4),
@@ -668,6 +791,77 @@ fn operation_panel(state: &AppState) -> Element<'_, Message> {
     .into()
 }
 
+fn options_view(state: &AppState) -> Element<'_, Message> {
+    let draft = &state.preferences_draft;
+    column![
+        text("Preferences").size(18),
+        row![
+            checkbox(draft.verify_after_copy).on_toggle(|_| Message::ToggleVerify),
+            text("Verify after copy").size(13),
+        ]
+        .spacing(6)
+        .align_y(Alignment::Center),
+        button(text(format!("Threads: {}", draft.threads))).on_press(Message::CycleThreads),
+        button(text(format!("Hash: {}", hash_label(draft.algorithm)))).on_press(Message::CycleHash),
+        button(text(format!(
+            "History: {}",
+            history_label(draft.history_days)
+        )))
+        .on_press(Message::CycleHistory),
+        button("Save preferences").on_press(Message::SavePreferences),
+        text("These defaults apply to new tasks; a running task keeps its options.").size(12),
+    ]
+    .spacing(12)
+    .padding(16)
+    .into()
+}
+
+fn next_threads(current: usize) -> usize {
+    match current {
+        1 => 2,
+        2 => 4,
+        4 => 8,
+        _ => 1,
+    }
+}
+
+fn next_hash(current: HashAlgorithm) -> HashAlgorithm {
+    match current {
+        HashAlgorithm::Crc32 => HashAlgorithm::Md5,
+        HashAlgorithm::Md5 => HashAlgorithm::Sha1,
+        HashAlgorithm::Sha1 => HashAlgorithm::Sha256,
+        HashAlgorithm::Sha256 => HashAlgorithm::Blake3,
+        HashAlgorithm::Blake3 => HashAlgorithm::Crc32,
+    }
+}
+
+fn next_history(current: u32) -> u32 {
+    match current {
+        0 => 1,
+        1 => 7,
+        _ => 0,
+    }
+}
+
+fn hash_label(algorithm: HashAlgorithm) -> &'static str {
+    match algorithm {
+        HashAlgorithm::Crc32 => "CRC32",
+        HashAlgorithm::Md5 => "MD5",
+        HashAlgorithm::Sha1 => "SHA1",
+        HashAlgorithm::Sha256 => "SHA256",
+        HashAlgorithm::Blake3 => "BLAKE3",
+    }
+}
+
+fn history_label(days: u32) -> String {
+    match days {
+        0 => "Forever".to_string(),
+        1 => "1 day".to_string(),
+        7 => "1 week".to_string(),
+        other => format!("{other} days"),
+    }
+}
+
 fn state_label(state: TaskState) -> &'static str {
     match state {
         TaskState::Queued => "Queued",
@@ -679,5 +873,66 @@ fn state_label(state: TaskState) -> &'static str {
         TaskState::Done => "Done",
         TaskState::Failed => "Failed",
         TaskState::Cancelled => "Cancelled",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+    use tempfile::tempdir;
+
+    fn test_app() -> App {
+        let engine = spawn(Store::open_in_memory().unwrap(), Arc::new(SystemPlatform)).unwrap();
+        App {
+            engine: Some(engine),
+            _instance: None,
+            state: AppState::default(),
+            fatal: None,
+        }
+    }
+
+    fn pump_until(app: &mut App, predicate: impl Fn(&App) -> bool) {
+        for _ in 0..300 {
+            let _ = App::update(app, Message::Poll);
+            if predicate(app) {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        panic!("condition not met");
+    }
+
+    fn source(root: &std::path::Path, name: &str) -> PathBuf {
+        let path = root.join(name);
+        fs::create_dir_all(&path).unwrap();
+        fs::write(path.join("a.txt"), b"x").unwrap();
+        path
+    }
+
+    #[test]
+    fn start_creates_a_task_and_queues_another_while_one_runs() {
+        let dir = tempdir().unwrap();
+        let mut app = test_app();
+        app.state.source = Some(source(dir.path(), "a"));
+        app.state.target = Some(dir.path().join("out-a"));
+        let _ = App::update(&mut app, Message::Start);
+        pump_until(&mut app, |app| app.state.tasks.len() == 1);
+
+        app.state.source = Some(source(dir.path(), "b"));
+        app.state.target = Some(dir.path().join("out-b"));
+        let _ = App::update(&mut app, Message::Start);
+        pump_until(&mut app, |app| app.state.tasks.len() == 2);
+        assert_eq!(app.state.tasks.len(), 2);
+    }
+
+    #[test]
+    fn options_tab_is_reachable_and_save_keeps_the_draft() {
+        let mut app = test_app();
+        let _ = App::update(&mut app, Message::Tab(Tab::Options));
+        assert_eq!(app.state.tab, Tab::Options);
+        app.state.preferences_draft.threads = 2;
+        let _ = App::update(&mut app, Message::SavePreferences);
+        assert_eq!(app.state.preferences.threads, 2);
     }
 }

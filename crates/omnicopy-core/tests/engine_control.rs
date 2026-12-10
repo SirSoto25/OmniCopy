@@ -82,12 +82,18 @@ fn pause_and_resume_continue_the_same_task() {
     engine.create_task(big_task(&src, dst.clone())).unwrap();
 
     let mut id = 0;
+    let mut paused = false;
     loop {
         match engine.next_event(Duration::from_secs(10)).unwrap() {
             EngineEvent::TaskCreated { task_id, .. } => {
                 id = task_id;
-                engine.start(id).unwrap();
+            }
+            EngineEvent::TaskStateChanged {
+                task_id,
+                state: TaskState::Running,
+            } if task_id == id && !paused => {
                 engine.pause(id).unwrap();
+                paused = true;
             }
             EngineEvent::TaskStateChanged {
                 state: TaskState::Paused,
@@ -243,36 +249,9 @@ fn stop_after_finish_does_not_regress_the_state() {
     assert_eq!(store.task(id).unwrap().state, TaskState::Done);
 }
 
-#[test]
-fn stop_before_start_keeps_the_task_queued() {
-    let dir = tempdir().unwrap();
-    let src = dir.path().join("src");
-    let dst = dir.path().join("dst");
-    fs::create_dir_all(&src).unwrap();
-    fs::write(src.join("a.txt"), b"abc").unwrap();
-    let db = dir.path().join("db.sqlite");
-    let engine = spawn(Store::open(&db).unwrap(), Arc::new(SystemPlatform)).unwrap();
-    engine.create_task(big_task(&src, dst)).unwrap();
-
-    let mut id = 0;
-    loop {
-        match engine.next_event(Duration::from_secs(10)).unwrap() {
-            EngineEvent::TaskCreated { task_id, .. } => id = task_id,
-            EngineEvent::EntriesLoaded { .. } => break,
-            _ => {}
-        }
-    }
-    engine.stop(id).unwrap();
-    std::thread::sleep(Duration::from_millis(100));
-
-    let store = Store::open(&db).unwrap();
-    assert_eq!(store.task(id).unwrap().state, TaskState::Queued);
-    drop(engine);
-}
-
 #[cfg(unix)]
 #[test]
-fn dropping_the_engine_cancels_and_cleans_parts() {
+fn dropping_the_engine_pauses_and_cleans_parts() {
     let dir = tempdir().unwrap();
     let dst = dir.path().join("dst");
     let db = dir.path().join("db.sqlite");
@@ -295,7 +274,7 @@ fn dropping_the_engine_cancels_and_cleans_parts() {
     drop(engine);
 
     let store = Store::open(&db).unwrap();
-    assert_eq!(store.task(id).unwrap().state, TaskState::Cancelled);
+    assert_eq!(store.task(id).unwrap().state, TaskState::Paused);
     let entries = store.entries(id).unwrap();
     assert!(
         !entries
