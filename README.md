@@ -9,8 +9,8 @@ with, endorsed by, or shipped with anything from Code Sector.
 
 ## Status
 
-**M3 — conflicts, retry and reports.** Copy one or more source trees into a
-queue that runs one task at a time, with:
+**M4 — test mode, checksum files and CLI.** Copy one or more source trees into
+a queue that runs one task at a time, with:
 
 - a cancellable scan and live progress, speed, ETA and file counters;
 - pause, resume, stop and skip;
@@ -30,10 +30,14 @@ queue that runs one task at a time, with:
 - a destination-conflict panel with the 12 documented policies, including
   apply-to-all and unattended Skip;
 - retry of failed and skipped files without recopying verified ones;
-- HTML, CSV and TXT reports with per-file status, hashes and errors.
+- HTML, CSV and TXT reports with per-file status, hashes and errors;
+- read-only test mode and target verification against stored hashes;
+- checksum files (`.md5`, `.sha1`, `.sha256`, `.blake3`, `.sfv`) that
+  round-trip and validate;
+- a headless CLI with documented exit codes and `--json` output.
 
-Device-loss auto-pause, the CLI, compact mode and the remaining tabs are on the
-M4–M6 roadmap. The full 116-feature parity matrix is in
+Device-loss auto-pause, move, compact mode and the remaining tabs are on the
+M5–M6 roadmap. The full 116-feature parity matrix is in
 `replica/features.csv`.
 
 ## Run
@@ -41,6 +45,18 @@ M4–M6 roadmap. The full 116-feature parity matrix is in
 ```bash
 cargo run -p omnicopy-gui --release
 ```
+
+Headless:
+
+```bash
+cargo run -p omnicopy-cli --release -- copy ./photos /backup/photos
+cargo run -p omnicopy-cli --release -- test ./photos
+cargo run -p omnicopy-cli --release -- save-hashes ./photos -o photos.sha256
+cargo run -p omnicopy-cli --release -- verify photos.sha256 -t /backup/photos
+```
+
+Exit codes: `0` success, `2` completed with errors, `1` fatal, `3` cancelled,
+`4` database busy.
 
 Pick a source folder with **Source** and a target folder with **Target**, then
 press **Start**. Toggle **Verify** before Start to choose whether the copied
@@ -58,8 +74,9 @@ rejection, incoming name collisions, all five hashers against known vectors,
 pause/stop/skip, post-copy verification, a 120-file end-to-end tree, and the
 virtualized range math. The manual acceptance checklist is
 [`docs/manual-test-m1.md`](docs/manual-test-m1.md),
-[`docs/manual-test-m2.md`](docs/manual-test-m2.md) and
-[`docs/manual-test-m3.md`](docs/manual-test-m3.md).
+[`docs/manual-test-m2.md`](docs/manual-test-m2.md),
+[`docs/manual-test-m3.md`](docs/manual-test-m3.md) and
+[`docs/manual-test-m4.md`](docs/manual-test-m4.md).
 
 ## How it works
 
@@ -76,10 +93,9 @@ virtualized range math. The manual acceptance checklist is
 
 ## Roadmap
 
-- **M0–M3 done:** workspace, CI, store, scanner, threaded engine, iced shell,
+- **M0–M4 done:** workspace, CI, store, scanner, threaded engine, iced shell,
   copy/verify, queue, history, restart resume, preferences, instance lock,
-  conflicts, retry, reports.
-- **M4:** test mode, checksum files, CLI.
+  conflicts, retry, reports, test mode, checksum files, CLI.
 - **M5:** target/status/log tabs, compact mode, favorites, on-finish actions.
 - **M6:** packaging and the first public release.
 - **M7:** Windows shell integration, VSS/ADS/ACL, tray. LocalSend is explicitly
