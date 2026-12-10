@@ -1,49 +1,49 @@
 feature,area,priority,original,clone,notes
-Copy files and folders recursively,transfer,must,yes,no,P1 core engine
+Copy files and folders recursively,transfer,must,yes,no,"P1 core engine; M1 implemented, manual acceptance pending"
 Move files and folders,transfer,must,yes,no,P1 core engine
 Same-volume move as a fast rename,transfer,must,yes,no,P1 avoids copy+delete
-Live progress with current file bytes ETA and speed,transfer,must,yes,no,P1 progress snapshots at 10 Hz
-Pause and resume an active transfer,transfer,must,yes,no,P1 cooperative pause per chunk
+Live progress with current file bytes ETA and speed,transfer,must,yes,no,"P1 progress snapshots at 10 Hz; M1 implemented, manual acceptance pending"
+Pause and resume an active transfer,transfer,must,yes,no,"P1 cooperative pause per chunk; M1 implemented, manual acceptance pending"
 Stop a transfer leaving a resumable list,transfer,must,yes,no,P1
 Resume remaining files after app restart,transfer,must,yes,no,P1 persisted file list
-Skip the current file manually,transfer,must,yes,no,P1
+Skip the current file manually,transfer,must,yes,no,"P1; M1 implemented, manual acceptance pending"
 Retry failed or skipped files after completion,transfer,must,yes,no,P1
 Sequential queue of operations,queue,must,yes,no,P1 one active task at a time
 Add an operation while another is running,queue,must,yes,no,P1
 Free space check before writing,transfer,must,yes,no,P1 skipped for same-volume move
 Drag and drop sources into the window,transfer,must,yes,no,P1 OS drop events
-Source and target pickers,transfer,must,yes,no,P1 native dialogs via rfd
+Source and target pickers,transfer,must,yes,no,"P1 native dialogs via rfd; M1 implemented, manual acceptance pending"
 Unicode and long paths,transfer,must,yes,no,P1 Windows extended-length prefix
 Conflict dialog with file comparison,conflicts,must,yes,no,P1 size mtime and type icon; image thumbs P2
-Overwrite,conflicts,must,yes,no,P1
+Overwrite,conflicts,must,yes,no,"P1; M1 implemented, manual acceptance pending"
 Overwrite all,conflicts,must,yes,no,P1
 Skip,conflicts,must,yes,no,P1
 Skip all,conflicts,must,yes,no,P1
 Keep both by renaming the incoming file,conflicts,must,yes,no,P1 name (2).ext
 Unattended automatic conflict policy,conflicts,must,yes,no,P1 no dialogs
-Skip unreadable file and continue,errors,must,yes,no,P1 never abort the whole task
-Per-file error message in list and log,errors,must,yes,no,P1 error taxonomy
-Scan errors for unreadable folders,errors,must,yes,no,P1
-Verify after copy,verification,must,yes,no,P1 second read of target
-Hash computed on the fly during copy,verification,must,yes,no,P1 single read pass
-CRC32 MD5 SHA1 SHA256 and BLAKE3 algorithms,verification,must,yes,no,P1 trait based hasher
+Skip unreadable file and continue,errors,must,yes,no,"P1 never abort the whole task; M1 implemented, manual acceptance pending"
+Per-file error message in list and log,errors,must,yes,no,"P1 error taxonomy; M1 implemented, manual acceptance pending"
+Scan errors for unreadable folders,errors,must,yes,no,"P1; M1 implemented, manual acceptance pending"
+Verify after copy,verification,must,yes,no,"P1 second read of target; M1 implemented, manual acceptance pending"
+Hash computed on the fly during copy,verification,must,yes,no,"P1 single read pass; M1 implemented, manual acceptance pending"
+CRC32 MD5 SHA1 SHA256 and BLAKE3 algorithms,verification,must,yes,no,"P1 trait based hasher; M1 implemented, manual acceptance pending"
 Test mode reads source and checks integrity,verification,must,yes,no,P1 no target
 Save a checksum file,verification,must,yes,no,P1 md5 sha256 blake3 formats
-Source and target hash columns in the list,verification,must,yes,no,P1
-Preserve timestamps,metadata,must,yes,no,P1 filetime crate
-Main window with sidebar and operation panel,ui,must,yes,no,P1 iced
+Source and target hash columns in the list,verification,must,yes,no,"P1; M1 implemented, manual acceptance pending"
+Preserve timestamps,metadata,must,yes,no,"P1 filetime crate; M1 implemented, manual acceptance pending"
+Main window with sidebar and operation panel,ui,must,yes,no,"P1 iced; M1 implemented, manual acceptance pending"
 Compact mode,ui,must,yes,no,P1
-File list with status icons hashes and sizes,ui,must,yes,no,P1 virtualized table
+File list with status icons hashes and sizes,ui,must,yes,no,"P1 virtualized table; M1 implemented, manual acceptance pending"
 Target tab with recents and open folders,ui,must,yes,no,P1
 Options tab for hash buffers threads and policy,ui,must,yes,no,P1
 Persist task history for one day or one week,history,must,yes,no,P1 SQLite
 Sidebar shows running and past tasks,history,must,yes,no,P1
 Delete a task entry and clear history,history,must,yes,no,P1
 Open a file or folder from the list,integration,must,yes,no,P1
-Multi-threaded copy engine,performance,must,yes,no,P1 N readers and N writers
+Multi-threaded copy engine,performance,must,yes,no,"P1 N readers and N writers; M1 implemented, manual acceptance pending"
 Adaptive ETA and live speed graph,performance,must,yes,no,P1 ring buffer
 Windows 10 and 11 support,platform,must,yes,no,P1 CI build no shell extension yet
-Linux support,platform,must,no,no,P1 new platform not in the original
+Linux support,platform,must,no,no,"P1 new platform not in the original; M1 implemented, manual acceptance pending"
 Headless CLI with exit codes,cli,must,yes,no,P1 same core as the GUI
 Reorder or cancel queued tasks,queue,should,yes,no,P2
 Unlimited file list persisted to disk,transfer,should,yes,no,P2 required for huge trees
