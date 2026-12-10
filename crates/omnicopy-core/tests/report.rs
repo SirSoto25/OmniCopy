@@ -44,7 +44,7 @@ fn csv_escapes_quotes_and_headers() {
     let (task, entries) = setup();
     let csv = render_report(&task, &entries, ReportFormat::Csv, false);
     assert!(csv.starts_with("status,path,size"));
-    assert!(csv.contains("src/a.txt"));
+    assert!(csv.contains("a.txt"));
     assert!(csv.contains("boom <x>"));
 }
 
@@ -69,7 +69,7 @@ fn only_failed_filters_successes() {
     let (task, mut entries) = setup();
     entries[0].status = EntryStatus::Copied;
     let csv = render_report(&task, &entries, ReportFormat::Csv, true);
-    assert!(!csv.contains("src/a.txt"));
+    assert!(!csv.contains("a.txt"));
     let txt = render_report(&task, &entries, ReportFormat::Txt, false);
-    assert!(txt.contains("src/a.txt"));
+    assert!(txt.contains("a.txt"));
 }

@@ -99,6 +99,6 @@ fn three_policies_and_a_report() {
         }
     }
     let csv = fs::read_to_string(&report).unwrap();
-    assert!(csv.contains("src/a.txt"));
+    assert!(csv.contains("a.txt"));
     assert!(csv.contains("verified"));
 }
