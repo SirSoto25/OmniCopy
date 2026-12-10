@@ -33,6 +33,128 @@ impl TaskState {
     pub fn is_terminal(self) -> bool {
         matches!(self, Self::Done | Self::Failed | Self::Cancelled)
     }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Queued => "queued",
+            Self::Scanning => "scanning",
+            Self::Running => "running",
+            Self::Paused => "paused",
+            Self::Stopping => "stopping",
+            Self::Verifying => "verifying",
+            Self::Done => "done",
+            Self::Failed => "failed",
+            Self::Cancelled => "cancelled",
+        }
+    }
+
+    pub fn from_db(value: &str) -> Self {
+        match value {
+            "scanning" => Self::Scanning,
+            "running" => Self::Running,
+            "paused" => Self::Paused,
+            "stopping" => Self::Stopping,
+            "verifying" => Self::Verifying,
+            "done" => Self::Done,
+            "failed" => Self::Failed,
+            "cancelled" => Self::Cancelled,
+            _ => Self::Queued,
+        }
+    }
+}
+
+impl EntryStatus {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Pending => "pending",
+            Self::Reading => "reading",
+            Self::Writing => "writing",
+            Self::Copied => "copied",
+            Self::Tested => "tested",
+            Self::Verified => "verified",
+            Self::Moved => "moved",
+            Self::Skipped => "skipped",
+            Self::Error => "error",
+            Self::ScanError => "scan_error",
+            Self::Deleted => "deleted",
+            Self::Mismatch => "mismatch",
+            Self::Partial => "partial",
+        }
+    }
+
+    pub fn from_db(value: &str) -> Self {
+        match value {
+            "reading" => Self::Reading,
+            "writing" => Self::Writing,
+            "copied" => Self::Copied,
+            "tested" => Self::Tested,
+            "verified" => Self::Verified,
+            "moved" => Self::Moved,
+            "skipped" => Self::Skipped,
+            "error" => Self::Error,
+            "scan_error" => Self::ScanError,
+            "deleted" => Self::Deleted,
+            "mismatch" => Self::Mismatch,
+            "partial" => Self::Partial,
+            _ => Self::Pending,
+        }
+    }
+}
+
+impl EntryKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::File => "file",
+            Self::Dir => "dir",
+            Self::Symlink => "symlink",
+        }
+    }
+
+    pub fn from_db(value: &str) -> Self {
+        match value {
+            "dir" => Self::Dir,
+            "symlink" => Self::Symlink,
+            _ => Self::File,
+        }
+    }
+}
+
+impl TaskKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Copy => "copy",
+            Self::Move => "move",
+            Self::Test => "test",
+            Self::Verify => "verify",
+            Self::Delete => "delete",
+        }
+    }
+
+    pub fn from_db(value: &str) -> Self {
+        match value {
+            "move" => Self::Move,
+            "test" => Self::Test,
+            "verify" => Self::Verify,
+            "delete" => Self::Delete,
+            _ => Self::Copy,
+        }
+    }
+}
+
+impl PathMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::AppendName => "append_name",
+            Self::AppendSourcePath => "append_source_path",
+        }
+    }
+
+    pub fn from_db(value: &str) -> Self {
+        match value {
+            "append_source_path" => Self::AppendSourcePath,
+            _ => Self::AppendName,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
