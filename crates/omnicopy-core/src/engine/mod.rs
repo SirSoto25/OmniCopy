@@ -60,6 +60,9 @@ enum Command {
         apply_to_all: bool,
     },
     RetryFailed(TaskId),
+    LoadTargets,
+    AddFavorite(PathBuf),
+    RemoveFavorite(PathBuf),
     ExportReport {
         task_id: TaskId,
         path: PathBuf,
@@ -208,6 +211,24 @@ impl EngineHandle {
                 policy,
                 apply_to_all,
             })
+            .map_err(|_| EngineError::Stopped)
+    }
+
+    pub fn load_targets(&self) -> Result<(), EngineError> {
+        self.commands
+            .send(Command::LoadTargets)
+            .map_err(|_| EngineError::Stopped)
+    }
+
+    pub fn add_favorite(&self, path: PathBuf) -> Result<(), EngineError> {
+        self.commands
+            .send(Command::AddFavorite(path))
+            .map_err(|_| EngineError::Stopped)
+    }
+
+    pub fn remove_favorite(&self, path: PathBuf) -> Result<(), EngineError> {
+        self.commands
+            .send(Command::RemoveFavorite(path))
             .map_err(|_| EngineError::Stopped)
     }
 
@@ -533,6 +554,15 @@ impl Engine {
                 apply_to_all,
             } => self.resolve_conflict(task_id, entry_id, policy, apply_to_all),
             Command::RetryFailed(id) => self.retry_failed(id),
+            Command::LoadTargets => self.emit_targets(),
+            Command::AddFavorite(path) => {
+                let _ = self.store.add_favorite(&path, now_ms());
+                self.emit_targets();
+            }
+            Command::RemoveFavorite(path) => {
+                let _ = self.store.remove_favorite(&path);
+                self.emit_targets();
+            }
             Command::Test { sources, reply } => self.test_sources(sources, reply),
             Command::Verify(id) => self.verify_task(id),
             Command::SaveChecksums {
@@ -1410,6 +1440,11 @@ impl Engine {
             TaskOutcome::Cancelled => TaskState::Cancelled,
             TaskOutcome::Failed => TaskState::Failed,
         };
+        let targets_for_recent = self
+            .store
+            .task(task_id)
+            .map(|task| task.targets)
+            .unwrap_or_default();
         let expires_at = self.history_expiry();
         let _ = self.store.set_history_expiry(task_id, expires_at);
         let _ = self.store.set_task_state(task_id, state);
@@ -1432,9 +1467,13 @@ impl Engine {
                 line: error,
             });
         }
+        for target in &targets_for_recent {
+            let _ = self.store.remember_recent(target.clone(), now_ms());
+        }
         self.emit(EngineEvent::TaskStateChanged { task_id, state });
         self.emit(EngineEvent::TaskFinished { task_id, outcome });
         self.emit_task_list();
+        self.emit_targets();
         self.start_next();
     }
 
@@ -1449,6 +1488,12 @@ impl Engine {
         } else {
             None
         }
+    }
+
+    fn emit_targets(&self) {
+        let favorites = self.store.favorites().unwrap_or_default();
+        let recents = self.store.recents().unwrap_or_default();
+        self.emit(EngineEvent::Targets { favorites, recents });
     }
 
     fn emit_task_list(&self) {

@@ -92,6 +92,8 @@ pub struct AppState {
     pub preferences_draft: Preferences,
     pub conflict: Option<ConflictView>,
     pub test_mode: bool,
+    pub favorites: Vec<PathBuf>,
+    pub recents: Vec<PathBuf>,
 }
 
 impl Default for AppState {
@@ -111,6 +113,8 @@ impl Default for AppState {
             preferences_draft: Preferences::default(),
             conflict: None,
             test_mode: false,
+            favorites: Vec::new(),
+            recents: Vec::new(),
         }
     }
 }
@@ -369,6 +373,10 @@ impl AppState {
                 {
                     task.totals = summary.totals;
                 }
+            }
+            EngineEvent::Targets { favorites, recents } => {
+                self.favorites = favorites;
+                self.recents = recents;
             }
             EngineEvent::PreferencesChanged { preferences } => {
                 self.verify_after_copy = preferences.verify_after_copy;

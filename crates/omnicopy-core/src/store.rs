@@ -684,6 +684,59 @@ impl Store {
         ids.into_iter().map(|id| self.task(id)).collect()
     }
 
+    pub fn add_favorite(&mut self, path: &Path, now_ms: i64) -> Result<(), StoreError> {
+        self.conn.execute(
+            "insert into favorite_targets (path, added_at) values (?1, ?2)
+             on conflict(path) do update set added_at = excluded.added_at",
+            params![path_to_string(path), now_ms],
+        )?;
+        Ok(())
+    }
+
+    pub fn remove_favorite(&mut self, path: &Path) -> Result<usize, StoreError> {
+        let removed = self.conn.execute(
+            "delete from favorite_targets where path = ?1",
+            [path_to_string(path)],
+        )?;
+        Ok(removed)
+    }
+
+    pub fn favorites(&self) -> Result<Vec<PathBuf>, StoreError> {
+        let mut stmt = self
+            .conn
+            .prepare("select path from favorite_targets order by added_at desc, path")?;
+        let favorites = stmt
+            .query_map([], |row| row.get::<_, String>(0))?
+            .map(|path| path.map(PathBuf::from))
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(favorites)
+    }
+
+    pub fn remember_recent(&mut self, path: PathBuf, now_ms: i64) -> Result<(), StoreError> {
+        self.conn.execute(
+            "insert into recent_targets (path, last_used_at) values (?1, ?2)
+             on conflict(path) do update set last_used_at = excluded.last_used_at",
+            params![path_to_string(&path), now_ms],
+        )?;
+        self.conn.execute(
+            "delete from recent_targets where path not in
+             (select path from recent_targets order by last_used_at desc, path limit 20)",
+            [],
+        )?;
+        Ok(())
+    }
+
+    pub fn recents(&self) -> Result<Vec<PathBuf>, StoreError> {
+        let mut stmt = self
+            .conn
+            .prepare("select path from recent_targets order by last_used_at desc, path limit 20")?;
+        let recents = stmt
+            .query_map([], |row| row.get::<_, String>(0))?
+            .map(|path| path.map(PathBuf::from))
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(recents)
+    }
+
     pub fn has_paused_tasks(&self) -> Result<bool, StoreError> {
         let count: i64 = self.conn.query_row(
             "select count(*) from tasks where state = 'paused'",

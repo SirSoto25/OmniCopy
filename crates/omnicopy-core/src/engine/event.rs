@@ -35,6 +35,10 @@ pub enum EngineEvent {
     PreferencesChanged {
         preferences: Preferences,
     },
+    Targets {
+        favorites: Vec<PathBuf>,
+        recents: Vec<PathBuf>,
+    },
     TaskCreated {
         task_id: TaskId,
         state: TaskState,
