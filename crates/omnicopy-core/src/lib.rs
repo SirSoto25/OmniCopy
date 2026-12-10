@@ -1,3 +1,4 @@
+pub mod atomic;
 pub mod cancel;
 pub mod checksum;
 pub mod conflict;

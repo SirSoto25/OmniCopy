@@ -2384,6 +2384,7 @@ dependencies = [
  "crossbeam-channel",
  "fs2",
  "hex",
+ "libc",
  "md-5",
  "rusqlite",
  "serde",
