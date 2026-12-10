@@ -1,4 +1,5 @@
 use crate::format::{format_bytes, format_eta, format_speed};
+use crate::single_instance::{InstanceLock, LockError};
 use crate::theme;
 use iced::widget::{button, checkbox, column, container, progress_bar, row, scrollable, text};
 use iced::{Alignment, Element, Length, Subscription, Task, Theme};
@@ -17,6 +18,7 @@ use std::time::Duration;
 
 pub struct App {
     engine: Option<EngineHandle>,
+    _instance: Option<InstanceLock>,
     pub state: AppState,
     fatal: Option<String>,
     pending_start: bool,
@@ -337,11 +339,12 @@ impl Default for App {
 impl App {
     pub fn new() -> Self {
         match open_engine() {
-            Ok(engine) => {
+            Ok((engine, instance)) => {
                 let _ = engine.recover();
                 let _ = engine.load_preferences();
                 Self {
                     engine: Some(engine),
+                    _instance: Some(instance),
                     state: initial_state(),
                     fatal: None,
                     pending_start: false,
@@ -349,6 +352,7 @@ impl App {
             }
             Err(error) => Self {
                 engine: None,
+                _instance: None,
                 state: initial_state(),
                 fatal: Some(error),
                 pending_start: false,
@@ -582,13 +586,20 @@ fn create_task_from_selection(app: &mut App) -> bool {
     }
 }
 
-fn open_engine() -> Result<EngineHandle, String> {
+fn open_engine() -> Result<(EngineHandle, InstanceLock), String> {
     let dirs = directories::ProjectDirs::from("dev", "OmniCopy", "OmniCopy")
         .ok_or_else(|| "no data directory available".to_string())?;
     std::fs::create_dir_all(dirs.data_dir()).map_err(|error| error.to_string())?;
+    let instance = InstanceLock::acquire(&dirs.data_dir().join("omnicopy.lock")).map_err(
+        |error| match error {
+            LockError::AlreadyRunning => "OmniCopy is already running.".to_string(),
+            LockError::Io(error) => error.to_string(),
+        },
+    )?;
     let store =
         Store::open(&dirs.data_dir().join("omnicopy.db")).map_err(|error| error.to_string())?;
-    spawn(store, Arc::new(SystemPlatform)).map_err(|error| error.to_string())
+    let engine = spawn(store, Arc::new(SystemPlatform)).map_err(|error| error.to_string())?;
+    Ok((engine, instance))
 }
 
 fn toolbar(state: &AppState) -> Element<'_, Message> {

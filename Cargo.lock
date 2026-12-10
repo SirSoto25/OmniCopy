@@ -2282,9 +2282,11 @@ name = "omnicopy-gui"
 version = "0.1.0"
 dependencies = [
  "directories",
+ "fs2",
  "iced",
  "omnicopy-core",
  "rfd",
+ "tempfile",
  "tracing",
  "tracing-subscriber",
 ]
