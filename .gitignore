@@ -1,0 +1,6 @@
+/target
+**/*.rs.bk
+*.omnicopy.part
+replica/screens/
+.superpowers/
+.worktrees/

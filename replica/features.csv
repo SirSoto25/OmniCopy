@@ -1,0 +1,117 @@
+feature,area,priority,original,clone,notes
+Copy files and folders recursively,transfer,must,yes,no,P1 core engine
+Move files and folders,transfer,must,yes,no,P1 core engine
+Same-volume move as a fast rename,transfer,must,yes,no,P1 avoids copy+delete
+Live progress with current file bytes ETA and speed,transfer,must,yes,no,P1 progress snapshots at 10 Hz
+Pause and resume an active transfer,transfer,must,yes,no,P1 cooperative pause per chunk
+Stop a transfer leaving a resumable list,transfer,must,yes,no,P1
+Resume remaining files after app restart,transfer,must,yes,no,P1 persisted file list
+Skip the current file manually,transfer,must,yes,no,P1
+Retry failed or skipped files after completion,transfer,must,yes,no,P1
+Sequential queue of operations,queue,must,yes,no,P1 one active task at a time
+Add an operation while another is running,queue,must,yes,no,P1
+Free space check before writing,transfer,must,yes,no,P1 skipped for same-volume move
+Drag and drop sources into the window,transfer,must,yes,no,P1 OS drop events
+Source and target pickers,transfer,must,yes,no,P1 native dialogs via rfd
+Unicode and long paths,transfer,must,yes,no,P1 Windows extended-length prefix
+Conflict dialog with file comparison,conflicts,must,yes,no,P1 size mtime and type icon; image thumbs P2
+Overwrite,conflicts,must,yes,no,P1
+Overwrite all,conflicts,must,yes,no,P1
+Skip,conflicts,must,yes,no,P1
+Skip all,conflicts,must,yes,no,P1
+Keep both by renaming the incoming file,conflicts,must,yes,no,P1 name (2).ext
+Unattended automatic conflict policy,conflicts,must,yes,no,P1 no dialogs
+Skip unreadable file and continue,errors,must,yes,no,P1 never abort the whole task
+Per-file error message in list and log,errors,must,yes,no,P1 error taxonomy
+Scan errors for unreadable folders,errors,must,yes,no,P1
+Verify after copy,verification,must,yes,no,P1 second read of target
+Hash computed on the fly during copy,verification,must,yes,no,P1 single read pass
+CRC32 MD5 SHA1 SHA256 and BLAKE3 algorithms,verification,must,yes,no,P1 trait based hasher
+Test mode reads source and checks integrity,verification,must,yes,no,P1 no target
+Save a checksum file,verification,must,yes,no,P1 md5 sha256 blake3 formats
+Source and target hash columns in the list,verification,must,yes,no,P1
+Preserve timestamps,metadata,must,yes,no,P1 filetime crate
+Main window with sidebar and operation panel,ui,must,yes,no,P1 iced
+Compact mode,ui,must,yes,no,P1
+File list with status icons hashes and sizes,ui,must,yes,no,P1 virtualized table
+Target tab with recents and open folders,ui,must,yes,no,P1
+Options tab for hash buffers threads and policy,ui,must,yes,no,P1
+Persist task history for one day or one week,history,must,yes,no,P1 SQLite
+Sidebar shows running and past tasks,history,must,yes,no,P1
+Delete a task entry and clear history,history,must,yes,no,P1
+Open a file or folder from the list,integration,must,yes,no,P1
+Multi-threaded copy engine,performance,must,yes,no,P1 N readers and N writers
+Adaptive ETA and live speed graph,performance,must,yes,no,P1 ring buffer
+Windows 10 and 11 support,platform,must,yes,no,P1 CI build no shell extension yet
+Linux support,platform,must,no,no,P1 new platform not in the original
+Headless CLI with exit codes,cli,must,yes,no,P1 same core as the GUI
+Reorder or cancel queued tasks,queue,should,yes,no,P2
+Unlimited file list persisted to disk,transfer,should,yes,no,P2 required for huge trees
+Overwrite older smaller or different size policies,conflicts,should,yes,no,P2 apply to all
+Rename all copied or target or older target files,conflicts,should,yes,no,P2
+Wait for device or network reconnect,errors,should,yes,no,P2 retry with backoff
+Configurable retry count per file,errors,should,yes,no,P2 zero means unlimited
+Verify against a checksum file,verification,should,yes,no,P2
+Verify a file against a hash in the clipboard,verification,should,yes,no,P2
+Re-verify a destination later from history,verification,should,yes,no,P2 uses stored source hashes
+Preserve file attributes,metadata,should,yes,no,P2
+Copy only the folder structure,metadata,should,yes,no,P2
+Copy to multiple targets at once,metadata,should,yes,no,P2 Pro feature in the original
+Symlink and junction policy,metadata,should,yes,no,P2 copy target content skip directory links
+Hard links copied as regular files,metadata,should,yes,no,P2 matches original
+Dark and light themes,ui,should,yes,no,P2
+Filter the file list by state,ui,should,yes,no,P2 all ok skipped failed
+Multi-select rows with ctrl and shift,ui,should,yes,no,P2
+Remove items from the file list,ui,should,yes,no,P2
+Always on top,ui,should,yes,no,P2
+Window geometry persistence,ui,should,yes,no,P2
+HiDPI and multi-monitor support,ui,should,yes,no,P2
+Keyboard shortcuts and navigation,ui,should,yes,no,P2
+On-finish actions close keep open shutdown sleep hibernate,ui,should,yes,no,P2 shutdown needs OS API
+Favorites in the Target tab,ui,should,yes,no,P2
+Status tab with per-file progress and summary,ui,should,yes,no,P2
+Log tab with speed graph runs and text log,ui,should,yes,no,P2
+Clone and rescan a task,history,should,yes,no,P2
+SQLite-backed history and state,history,should,yes,no,P2 rusqlite bundled
+Export HTML CSV and TXT reports,reports,should,yes,no,P2
+Export to source target or Documents,reports,should,yes,no,P2
+Report only failed or skipped items,reports,should,yes,no,P2
+Built-in temp-file ignore list,ignore,should,yes,no,P2 Thumbs.db DS_Store tmp
+Custom ignore lists by name extension or folder,ignore,should,yes,no,P2
+CLI switches for skip overwrite rename and close,cli,should,yes,no,P2
+Import a text file list,cli,should,yes,no,P2 one absolute path per line
+Desktop notifications on completion,integration,should,yes,no,P2
+Linux file manager actions,integration,should,no,no,P3 new platform not in the original
+Portable mode using config next to the binary,platform,should,yes,no,P2
+Auto-resolve the conflict dialog after inactivity,conflicts,could,yes,no,P3 ButtonTimer
+Store or verify checksums in NTFS alternate data streams,verification,could,yes,no,P3 Windows only
+Apply metadata to existing destination items,metadata,could,yes,no,P3 data unchecked mode
+ACL owner and audit preservation,metadata,could,yes,no,P3 Windows only admin
+Alternate data stream preservation,metadata,could,yes,no,P3 Windows only
+Sparse file handling,metadata,could,yes,no,P3 platform specific
+Copy locked files with an elevated service and VSS,metadata,could,yes,no,P3 Windows only admin
+Auto-scroll to the current file,ui,could,yes,no,P3
+Hover tooltips for size attributes and icons,ui,could,yes,no,P3
+Localization,ui,could,yes,no,P3 English first
+Tray icon with progress,ui,could,yes,no,P3
+Sound on completion,ui,could,yes,no,P3
+Print a report,reports,could,yes,no,P3
+Auto-apply an ignore list to every operation,ignore,could,yes,no,P3
+Import gitignore-style lists,ignore,could,yes,no,P3
+Run a shell script on completion,integration,could,yes,no,P3
+ntfy notifications,integration,could,yes,no,P3
+Receive files over the LocalSend protocol,integration,skip,yes,no,excluded by the owner; not wanted
+Explorer context menu entry,integration,could,yes,no,P3 Windows shell crate
+SSD and fast-device optimization,performance,could,yes,no,P3
+10 Gbps network throughput,performance,could,yes,no,P3 benchmark target
+Fifty checksum format variations,verification,could,yes,no,P3 start with 5 algorithms
+Replace the Explorer copy and move handler,integration,skip,yes,no,COM shell extension Windows only not v1
+Explorer-level drag and drop confirmation,integration,skip,yes,no,depends on the shell handler
+macOS support,platform,skip,yes,no,TeraCopy for Mac exists but out of scope
+Auto-update,platform,skip,yes,no,not needed for an open source tool
+License key and registration,platform,skip,yes,no,open source has no license keys
+Telemetry and automated bug report upload,platform,skip,yes,no,privacy and scope
+Import a TeraCopy 3 database,platform,skip,yes,no,no user data to migrate
+TeraCopy name logo icons and skin,branding,skip,yes,no,clean room new brand required
+TeraCopy UI copy and translations,branding,skip,yes,no,write original copy
+TeraCopy installer and proprietary assets,branding,skip,yes,no,never ship
