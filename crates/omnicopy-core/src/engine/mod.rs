@@ -2,13 +2,14 @@ use crate::conflict::{ConflictDecision, FileMeta, decide, free_name};
 use crate::copy::{CopyControl, CopyError, copy_file};
 use crate::hash::{hash_file, verify_file};
 use crate::model::{
-    ConflictPolicy, EntryId, EntryKind, EntryStatus, NewTask, Preferences, TaskId, TaskState,
+    ConflictPolicy, EntryId, EntryKind, EntryStatus, NewTask, Preferences, TargetId, TaskId,
+    TaskState,
 };
 use crate::platform::PlatformOps;
 use crate::report::{ReportFormat, write_report};
 use crate::scan::{ScanError, Scanned, scan_task};
 use crate::store::{Store, StoreError, StoredEntry, TargetRecord, TaskRecord};
-use crossbeam_channel::{Receiver, Sender, bounded, select, unbounded};
+use crossbeam_channel::{Receiver, RecvTimeoutError, Sender, bounded, select, unbounded};
 use std::collections::HashMap;
 use std::fs;
 use std::path::PathBuf;
@@ -91,6 +92,12 @@ enum Internal {
         existing: ConflictFile,
         reply: Sender<ConflictPolicy>,
     },
+    EntryDestRenamed {
+        task_id: TaskId,
+        entry_id: EntryId,
+        target_id: TargetId,
+        dest_path: PathBuf,
+    },
     Progress {
         task_id: TaskId,
         bytes_done: u64,
@@ -115,6 +122,7 @@ struct TaskControl {
     skip_target: Arc<AtomicI64>,
     current_entry: Arc<AtomicI64>,
     conflict_policy: Arc<Mutex<ConflictPolicy>>,
+    conflict_lock: Arc<Mutex<()>>,
 }
 
 pub struct EngineHandle {
@@ -439,6 +447,7 @@ impl Engine {
                 skip_target: Arc::new(AtomicI64::new(-1)),
                 current_entry: Arc::new(AtomicI64::new(-1)),
                 conflict_policy: Arc::new(Mutex::new(task.options.collision_policy)),
+                conflict_lock: Arc::new(Mutex::new(())),
             },
         );
         self.emit(EngineEvent::TaskCreated {
@@ -617,6 +626,7 @@ impl Engine {
                         skip_target: Arc::new(AtomicI64::new(-1)),
                         current_entry: Arc::new(AtomicI64::new(-1)),
                         conflict_policy: Arc::new(Mutex::new(task.options.collision_policy)),
+                        conflict_lock: Arc::new(Mutex::new(())),
                     },
                 );
             }
@@ -730,6 +740,7 @@ impl Engine {
                 skip_target: Arc::new(AtomicI64::new(-1)),
                 current_entry: Arc::new(AtomicI64::new(-1)),
                 conflict_policy: Arc::new(Mutex::new(task.options.collision_policy)),
+                conflict_lock: Arc::new(Mutex::new(())),
             },
         );
         self.emit(EngineEvent::TaskStateChanged {
@@ -846,6 +857,7 @@ impl Engine {
         let skip_target = control.skip_target.clone();
         let current_entry = control.current_entry.clone();
         let conflict_policy = control.conflict_policy.clone();
+        let conflict_lock = control.conflict_lock.clone();
         let tx = self.internal_tx.clone();
         if let Some(control) = self.tasks.get_mut(&task_id) {
             control.start_requested = false;
@@ -865,6 +877,7 @@ impl Engine {
                 skip_target,
                 current_entry,
                 conflict_policy,
+                conflict_lock,
                 tx,
             )
         });
@@ -929,12 +942,49 @@ impl Engine {
                 existing,
                 reply,
             } => {
+                let cancel_requested = self
+                    .tasks
+                    .get(&task_id)
+                    .map(|control| control.control.cancel.is_cancelled())
+                    .unwrap_or(true);
+                let state_cancelled = self
+                    .store
+                    .task(task_id)
+                    .map(|task| {
+                        matches!(
+                            task.state,
+                            TaskState::Stopping
+                                | TaskState::Cancelled
+                                | TaskState::Done
+                                | TaskState::Failed
+                        )
+                    })
+                    .unwrap_or(true);
+                if cancel_requested || state_cancelled {
+                    let _ = reply.send(ConflictPolicy::Skip);
+                    return;
+                }
                 self.conflicts.insert(entry_id, reply);
                 self.emit(EngineEvent::ConflictRequested {
                     task_id,
                     entry_id,
                     incoming,
                     existing,
+                });
+            }
+            Internal::EntryDestRenamed {
+                task_id,
+                entry_id,
+                target_id,
+                dest_path,
+            } => {
+                let _ = self
+                    .store
+                    .set_target_dest_path(entry_id, target_id, &dest_path);
+                self.emit(EngineEvent::EntryDestRenamed {
+                    task_id,
+                    entry_id,
+                    dest_path,
                 });
             }
             Internal::Progress {
@@ -1151,6 +1201,7 @@ fn run_entries(
     skip_target: Arc<AtomicI64>,
     current_entry: Arc<AtomicI64>,
     conflict_policy: Arc<Mutex<ConflictPolicy>>,
+    conflict_lock: Arc<Mutex<()>>,
     tx: Sender<Internal>,
 ) {
     let mut failed = 0u32;
@@ -1277,6 +1328,7 @@ fn run_entries(
         let worker_tx = tx.clone();
         let worker_root = target_root.clone();
         let worker_policy = conflict_policy.clone();
+        let worker_conflict_lock = conflict_lock.clone();
         workers.push(thread::spawn(move || {
             while let Ok(entry) = receiver.recv() {
                 if worker_control.cancel.is_cancelled() {
@@ -1306,6 +1358,14 @@ fn run_entries(
                         modified_ms: entry.mtime_ms,
                     };
                     let mut policy = *worker_policy.lock().unwrap();
+                    let _conflict_guard = if policy == ConflictPolicy::Ask {
+                        Some(worker_conflict_lock.lock().unwrap())
+                    } else {
+                        None
+                    };
+                    if _conflict_guard.is_some() {
+                        policy = *worker_policy.lock().unwrap();
+                    }
                     if policy == ConflictPolicy::Ask {
                         let (reply_tx, reply_rx) = bounded(1);
                         let _ = worker_tx.send(Internal::ConflictRequested {
@@ -1323,9 +1383,27 @@ fn run_entries(
                             },
                             reply: reply_tx,
                         });
-                        policy = reply_rx.recv().unwrap_or(ConflictPolicy::Skip);
-                        if policy == ConflictPolicy::Ask {
-                            policy = ConflictPolicy::Skip;
+                        loop {
+                            match reply_rx.recv_timeout(Duration::from_millis(100)) {
+                                Ok(decision) => {
+                                    policy = if decision == ConflictPolicy::Ask {
+                                        ConflictPolicy::Skip
+                                    } else {
+                                        decision
+                                    };
+                                    break;
+                                }
+                                Err(RecvTimeoutError::Timeout) => {
+                                    if worker_control.cancel.is_cancelled() {
+                                        policy = ConflictPolicy::Skip;
+                                        break;
+                                    }
+                                }
+                                Err(RecvTimeoutError::Disconnected) => {
+                                    policy = ConflictPolicy::Skip;
+                                    break;
+                                }
+                            }
                         }
                     }
                     match decide(policy, source_meta, target_meta) {
@@ -1347,6 +1425,14 @@ fn run_entries(
                         }
                         ConflictDecision::RenameIncoming => {
                             destination = free_name(&destination);
+                            if let Some(target) = entry.targets.first() {
+                                let _ = worker_tx.send(Internal::EntryDestRenamed {
+                                    task_id,
+                                    entry_id: entry.id,
+                                    target_id: target.target_id,
+                                    dest_path: destination.clone(),
+                                });
+                            }
                         }
                         ConflictDecision::RenameTargetThenWrite => {
                             let renamed = free_name(&destination);

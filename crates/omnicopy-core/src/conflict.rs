@@ -55,7 +55,7 @@ pub fn decide(policy: ConflictPolicy, source: FileMeta, target: FileMeta) -> Con
             }
         }
         ConflictPolicy::RenameTargetDifferentTime => {
-            if source.modified_ms != target.modified_ms {
+            if source.modified_ms.unwrap_or(0) != target.modified_ms.unwrap_or(0) {
                 ConflictDecision::RenameTargetThenWrite
             } else {
                 ConflictDecision::Skip

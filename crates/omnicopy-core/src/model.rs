@@ -243,6 +243,7 @@ pub struct CopyOptions {
     pub verify_after_copy: bool,
     pub algorithm: HashAlgorithm,
     pub overwrite: bool,
+    #[serde(default = "default_overwrite_policy")]
     pub collision_policy: ConflictPolicy,
 }
 
@@ -294,6 +295,7 @@ pub struct Preferences {
     pub threads: usize,
     pub algorithm: HashAlgorithm,
     pub history_days: u32,
+    #[serde(default = "default_ask_policy")]
     pub collision_policy: ConflictPolicy,
 }
 
@@ -307,6 +309,14 @@ impl Default for Preferences {
             collision_policy: ConflictPolicy::Ask,
         }
     }
+}
+
+fn default_overwrite_policy() -> ConflictPolicy {
+    ConflictPolicy::Overwrite
+}
+
+fn default_ask_policy() -> ConflictPolicy {
+    ConflictPolicy::Ask
 }
 
 impl Preferences {

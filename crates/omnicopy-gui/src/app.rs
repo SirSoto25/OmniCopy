@@ -189,6 +189,7 @@ pub struct FileRow {
     pub source_hash: Option<String>,
     pub target_hash: Option<String>,
     pub error: Option<String>,
+    pub dest_path: Option<PathBuf>,
 }
 
 impl From<EntrySnapshot> for FileRow {
@@ -202,6 +203,7 @@ impl From<EntrySnapshot> for FileRow {
             source_hash: entry.source_hash,
             target_hash: entry.target_hash,
             error: entry.error_message,
+            dest_path: None,
         }
     }
 }
@@ -241,6 +243,11 @@ impl AppState {
                 if let Some(summary) = self.tasks.iter_mut().find(|task| task.id == task_id) {
                     summary.state = state;
                 }
+                if (state.is_terminal() || state == TaskState::Stopping)
+                    && self.conflict.as_ref().map(|conflict| conflict.task_id) == Some(task_id)
+                {
+                    self.conflict = None;
+                }
             }
             EngineEvent::ScanProgress {
                 task_id,
@@ -279,6 +286,18 @@ impl AppState {
                         task.index.insert(row.id, task.files.len());
                         task.files.push(row);
                     }
+                }
+            }
+            EngineEvent::EntryDestRenamed {
+                task_id,
+                entry_id,
+                dest_path,
+            } => {
+                if let Some(task) = self.task.as_mut()
+                    && task.id == task_id
+                    && let Some(&index) = task.index.get(&entry_id)
+                {
+                    task.files[index].dest_path = Some(dest_path);
                 }
             }
             EngineEvent::Progress {
@@ -370,6 +389,9 @@ impl AppState {
                 if let Some(summary) = self.tasks.iter_mut().find(|task| task.id == task_id) {
                     summary.state = new_state;
                 }
+                if self.conflict.as_ref().map(|conflict| conflict.task_id) == Some(task_id) {
+                    self.conflict = None;
+                }
                 if self.selected == Some(task_id)
                     && self.tasks.iter().any(|task| task.id != task_id)
                 {
@@ -446,6 +468,7 @@ impl App {
                 }
             }
             Message::Stop => {
+                state.state.conflict = None;
                 if let (Some(engine), Some(task)) = (&state.engine, &state.state.task) {
                     let _ = engine.stop(task.id);
                 }
@@ -534,6 +557,7 @@ impl App {
                 }
             }
             Message::CancelTask(id) => {
+                state.state.conflict = None;
                 if let Some(engine) = &state.engine {
                     let _ = engine.cancel_task(id);
                 }
@@ -624,6 +648,7 @@ fn initial_state() -> AppState {
                 source_hash: None,
                 target_hash: None,
                 error: None,
+                dest_path: None,
             })
             .collect();
         state.task = Some(TaskView {

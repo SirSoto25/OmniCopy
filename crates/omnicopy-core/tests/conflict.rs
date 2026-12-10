@@ -1,5 +1,5 @@
 use omnicopy_core::conflict::{ConflictDecision, FileMeta, decide, free_name};
-use omnicopy_core::model::ConflictPolicy;
+use omnicopy_core::model::{ConflictPolicy, CopyOptions, Preferences};
 use std::fs;
 use tempfile::tempdir;
 
@@ -93,6 +93,38 @@ fn conditional_policies() {
             ConflictPolicy::RenameTargetDifferentTime,
             meta(1, 10),
             meta(1, 10)
+        ),
+        ConflictDecision::Skip
+    );
+}
+
+#[test]
+fn m2_json_defaults_collision_policy() {
+    let options: CopyOptions = serde_json::from_str(
+        r#"{"chunk_bytes":1048576,"buffers_per_worker":2,"threads":4,"verify_after_copy":true,"algorithm":"sha256","overwrite":true}"#,
+    )
+    .unwrap();
+    assert_eq!(options.collision_policy, ConflictPolicy::Overwrite);
+    let preferences: Preferences = serde_json::from_str(
+        r#"{"verify_after_copy":true,"threads":4,"algorithm":"sha256","history_days":7}"#,
+    )
+    .unwrap();
+    assert_eq!(preferences.collision_policy, ConflictPolicy::Ask);
+}
+
+#[test]
+fn missing_and_zero_mtime_are_equal_for_different_time() {
+    assert_eq!(
+        decide(
+            ConflictPolicy::RenameTargetDifferentTime,
+            FileMeta {
+                size: 1,
+                modified_ms: None
+            },
+            FileMeta {
+                size: 1,
+                modified_ms: Some(0)
+            }
         ),
         ConflictDecision::Skip
     );

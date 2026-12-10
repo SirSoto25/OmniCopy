@@ -56,6 +56,11 @@ pub enum EngineEvent {
         task_id: TaskId,
         entry: EntrySnapshot,
     },
+    EntryDestRenamed {
+        task_id: TaskId,
+        entry_id: EntryId,
+        dest_path: PathBuf,
+    },
     Progress {
         task_id: TaskId,
         bytes_done: u64,

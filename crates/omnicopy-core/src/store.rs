@@ -478,6 +478,19 @@ impl Store {
         Ok(())
     }
 
+    pub fn set_target_dest_path(
+        &mut self,
+        entry_id: EntryId,
+        target_id: TargetId,
+        path: &Path,
+    ) -> Result<(), StoreError> {
+        self.conn.execute(
+            "update file_target_states set dest_path = ?1 where entry_id = ?2 and target_id = ?3",
+            params![path_to_string(path), entry_id, target_id],
+        )?;
+        Ok(())
+    }
+
     pub fn set_target_state(
         &mut self,
         entry_id: EntryId,

@@ -13,6 +13,19 @@ fn task() -> NewTask {
     }
 }
 
+fn draft(name: &str) -> EntryDraft {
+    EntryDraft {
+        source_root: PathBuf::from("/src"),
+        source_path: PathBuf::from("/src").join(name),
+        relative_path: PathBuf::from("src").join(name),
+        kind: EntryKind::File,
+        size: 1,
+        mtime_ms: None,
+        attributes: None,
+        error: None,
+    }
+}
+
 #[test]
 fn preferences_default_and_round_trip() {
     let mut store = Store::open_in_memory().unwrap();
@@ -112,6 +125,29 @@ fn paused_tasks_are_reported_for_queue_gating() {
     assert!(store.has_paused_tasks().unwrap());
     store.set_task_state(id, TaskState::Queued).unwrap();
     assert!(!store.has_paused_tasks().unwrap());
+}
+
+#[test]
+fn retry_failed_only_resets_failed_rows() {
+    let mut store = Store::open_in_memory().unwrap();
+    let created = store.create_task(&task()).unwrap();
+    let entries = vec![draft("a.txt"), draft("b.txt")];
+    store
+        .insert_entries(created.id, &created.targets, &entries)
+        .unwrap();
+    let loaded = store.entries(created.id).unwrap();
+    store
+        .set_entry_status(loaded[0].id, EntryStatus::Copied, None)
+        .unwrap();
+    store
+        .set_entry_status(loaded[1].id, EntryStatus::Error, Some("boom"))
+        .unwrap();
+
+    assert_eq!(store.retry_failed(created.id).unwrap(), 1);
+    let reloaded = store.entries(created.id).unwrap();
+    assert_eq!(reloaded[0].status, EntryStatus::Copied);
+    assert_eq!(reloaded[1].status, EntryStatus::Pending);
+    assert!(reloaded[1].error_message.is_none());
 }
 
 #[test]

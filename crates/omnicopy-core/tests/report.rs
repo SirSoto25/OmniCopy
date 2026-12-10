@@ -57,6 +57,14 @@ fn html_escapes_user_text() {
 }
 
 #[test]
+fn csv_escapes_delimiters() {
+    let (task, mut entries) = setup();
+    entries[0].error_message = Some("a,\"b\"\nline".to_string());
+    let csv = render_report(&task, &entries, ReportFormat::Csv, false);
+    assert!(csv.contains("\"a,\"\"b\"\"\nline\""));
+}
+
+#[test]
 fn only_failed_filters_successes() {
     let (task, mut entries) = setup();
     entries[0].status = EntryStatus::Copied;

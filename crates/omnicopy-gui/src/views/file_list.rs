@@ -63,7 +63,12 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
 fn file_row(file: &FileRow) -> Element<'_, Message> {
     let path = match &file.error {
         Some(error) => format!("{}  -  {error}", file.path.display()),
-        None => file.path.display().to_string(),
+        None => file
+            .dest_path
+            .as_ref()
+            .unwrap_or(&file.path)
+            .display()
+            .to_string(),
     };
     container(
         row![
