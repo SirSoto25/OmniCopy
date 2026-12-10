@@ -41,6 +41,7 @@ fn preferences_default_and_round_trip() {
         algorithm: HashAlgorithm::Blake3,
         history_days: 0,
         collision_policy: ConflictPolicy::Skip,
+        on_finish: OnFinish::KeepOpen,
     };
     store.set_preferences(&custom).unwrap();
     assert_eq!(store.preferences().unwrap(), custom);
@@ -160,6 +161,7 @@ fn history_survives_reopen() {
         algorithm: HashAlgorithm::Md5,
         history_days: 1,
         collision_policy: ConflictPolicy::Skip,
+        on_finish: OnFinish::KeepOpen,
     };
     {
         let mut store = Store::open(&path).unwrap();

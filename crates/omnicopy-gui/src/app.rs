@@ -8,8 +8,8 @@ use omnicopy_core::engine::{
     ConflictFile, EngineEvent, EngineHandle, EntrySnapshot, TaskOutcome, TaskSummary, spawn,
 };
 use omnicopy_core::model::{
-    ConflictPolicy, EntryId, EntryKind, EntryStatus, HashAlgorithm, NewTask, PathMode, Preferences,
-    TaskId, TaskKind, TaskState, Totals,
+    ConflictPolicy, EntryId, EntryKind, EntryStatus, HashAlgorithm, NewTask, OnFinish, PathMode,
+    Preferences, TaskId, TaskKind, TaskState, Totals,
 };
 use omnicopy_core::platform::SystemPlatform;
 use omnicopy_core::report::ReportFormat;
@@ -23,6 +23,7 @@ pub struct App {
     _instance: Option<InstanceLock>,
     pub state: AppState,
     fatal: Option<String>,
+    finish_acted: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -45,6 +46,7 @@ pub enum Message {
     CycleHash,
     CycleHistory,
     CycleConflict,
+    CycleOnFinish,
     ResolveConflict {
         policy: ConflictPolicy,
         apply_to_all: bool,
@@ -94,6 +96,7 @@ pub struct AppState {
     pub test_mode: bool,
     pub favorites: Vec<PathBuf>,
     pub recents: Vec<PathBuf>,
+    pub last_outcome: Option<TaskOutcome>,
 }
 
 impl Default for AppState {
@@ -115,6 +118,7 @@ impl Default for AppState {
             test_mode: false,
             favorites: Vec::new(),
             recents: Vec::new(),
+            last_outcome: None,
         }
     }
 }
@@ -229,6 +233,19 @@ pub struct ConflictView {
     pub entry_id: EntryId,
     pub incoming: ConflictFile,
     pub existing: ConflictFile,
+}
+
+pub fn should_finish(state: &AppState) -> Option<OnFinish> {
+    if state.preferences_draft.on_finish == OnFinish::KeepOpen {
+        return None;
+    }
+    if !state.tasks.iter().all(|task| task.state.is_terminal()) {
+        return None;
+    }
+    if state.last_outcome != Some(TaskOutcome::Success) {
+        return None;
+    }
+    Some(state.preferences_draft.on_finish)
 }
 
 impl AppState {
@@ -414,6 +431,7 @@ impl AppState {
                         self.error = Some("Completed with errors".to_string());
                     }
                 }
+                self.last_outcome = Some(outcome);
                 if let Some(summary) = self.tasks.iter_mut().find(|task| task.id == task_id) {
                     summary.state = new_state;
                 }
@@ -448,6 +466,7 @@ impl App {
                     _instance: Some(instance),
                     state: initial_state(),
                     fatal: None,
+                    finish_acted: false,
                 }
             }
             Err(error) => Self {
@@ -455,11 +474,27 @@ impl App {
                 _instance: None,
                 state: initial_state(),
                 fatal: Some(error),
+                finish_acted: false,
             },
         }
     }
 
     pub fn update(state: &mut Self, message: Message) -> Task<Message> {
+        if message_is_poll(&message)
+            && !state.finish_acted
+            && let Some(action) = should_finish(&state.state)
+        {
+            state.finish_acted = true;
+            match crate::power::run(action) {
+                Ok(()) => {
+                    if action == OnFinish::CloseApp {
+                        return iced::exit();
+                    }
+                    return iced::exit();
+                }
+                Err(error) => state.state.error = Some(error),
+            }
+        }
         match message {
             Message::Poll => {
                 if let Some(engine) = &state.engine {
@@ -523,6 +558,16 @@ impl App {
             Message::CycleHistory => {
                 state.state.preferences_draft.history_days =
                     next_history(state.state.preferences_draft.history_days);
+            }
+            Message::CycleOnFinish => {
+                state.state.preferences_draft.on_finish =
+                    match state.state.preferences_draft.on_finish {
+                        OnFinish::KeepOpen => OnFinish::CloseApp,
+                        OnFinish::CloseApp => OnFinish::Shutdown,
+                        OnFinish::Shutdown => OnFinish::Sleep,
+                        OnFinish::Sleep => OnFinish::Hibernate,
+                        OnFinish::Hibernate => OnFinish::KeepOpen,
+                    };
             }
             Message::CycleConflict => {
                 state.state.preferences_draft.collision_policy =
@@ -750,6 +795,10 @@ fn initial_state() -> AppState {
     state
 }
 
+fn message_is_poll(message: &Message) -> bool {
+    matches!(message, Message::Poll)
+}
+
 async fn read_clipboard() -> String {
     String::new()
 }
@@ -800,6 +849,13 @@ fn open_engine() -> Result<(EngineHandle, InstanceLock), String> {
 }
 
 fn toolbar(state: &AppState) -> Element<'_, Message> {
+    let on_finish_label = match state.preferences_draft.on_finish {
+        OnFinish::KeepOpen => "On finish: keep open",
+        OnFinish::CloseApp => "On finish: close app",
+        OnFinish::Shutdown => "On finish: shutdown",
+        OnFinish::Sleep => "On finish: sleep",
+        OnFinish::Hibernate => "On finish: hibernate",
+    };
     let status = match &state.task {
         Some(task) => format!(
             "{}  {:.1}%  {}",
@@ -817,6 +873,7 @@ fn toolbar(state: &AppState) -> Element<'_, Message> {
             button("Start").on_press(Message::Start),
             button("Test").on_press(Message::TestSources),
             button("Verify").on_press(Message::VerifyTask),
+            button(text(on_finish_label)).on_press(Message::CycleOnFinish),
             button(if state.preferences_draft.verify_after_copy {
                 "Verify: on"
             } else {
@@ -1197,6 +1254,7 @@ mod tests {
             _instance: None,
             state: AppState::default(),
             fatal: None,
+            finish_acted: false,
         }
     }
 
