@@ -20,6 +20,8 @@ pub use event::{EngineEvent, EntrySnapshot, TaskOutcome, TaskSummary};
 pub enum EngineError {
     #[error("engine stopped")]
     Stopped,
+    #[error("engine timed out")]
+    Timeout,
     #[error("store error: {0}")]
     Store(#[from] StoreError),
     #[error("io error: {0}")]
@@ -101,8 +103,8 @@ impl EngineHandle {
             .send(Command::CreateTask { task, reply })
             .map_err(|_| EngineError::Stopped)?;
         response
-            .recv_timeout(Duration::from_secs(5))
-            .map_err(|_| EngineError::Stopped)?
+            .recv_timeout(Duration::from_secs(30))
+            .map_err(|_| EngineError::Timeout)?
             .map_err(EngineError::Engine)
     }
 
@@ -227,6 +229,7 @@ pub fn spawn(store: Store, _platform: Arc<dyn PlatformOps>) -> Result<EngineHand
                 runners: HashMap::new(),
                 active: None,
                 scanning: None,
+                shutting_down: false,
             };
             engine.run();
             drop(keepalive);
@@ -248,6 +251,7 @@ struct Engine {
     runners: HashMap<TaskId, JoinHandle<()>>,
     active: Option<TaskId>,
     scanning: Option<TaskId>,
+    shutting_down: bool,
 }
 
 impl Engine {
@@ -256,6 +260,9 @@ impl Engine {
             select! {
                 recv(self.commands) -> message => match message {
                     Ok(Command::Shutdown) => {
+                        self.shutting_down = true;
+                        let active = self.active;
+                        let scanning = self.scanning;
                         for control in self.tasks.values() {
                             control.control.cancel.cancel();
                             control.control.pause.resume();
@@ -264,12 +271,28 @@ impl Engine {
                             let _ = runner.join();
                         }
                         while let Ok(internal) = self.internal_rx.try_recv() {
-                            self.handle_internal(internal);
+                            if let Internal::EntryUpdated { task_id, entry } = internal {
+                                self.persist_entry_update(task_id, &entry);
+                            }
+                        }
+                        if let Some(task_id) = active {
+                            let _ = self.store.set_task_state(task_id, TaskState::Paused);
+                            let _ = self.store.reset_writing(task_id);
+                        }
+                        if let Some(task_id) = scanning {
+                            let _ = self.store.set_task_state(task_id, TaskState::Cancelled);
+                            let _ = self
+                                .store
+                                .set_task_error(task_id, Some("interrupted during scan"));
+                            let _ = self
+                                .store
+                                .set_history_expiry(task_id, self.history_expiry());
                         }
                         let remaining: Vec<TaskId> = self.tasks.keys().copied().collect();
                         for task_id in remaining {
-                            let _ = self.store.reset_writing(task_id);
-                            let _ = self.store.set_task_state(task_id, TaskState::Cancelled);
+                            if Some(task_id) != active && Some(task_id) != scanning {
+                                let _ = self.store.reset_writing(task_id);
+                            }
                         }
                         break;
                     }
@@ -343,7 +366,10 @@ impl Engine {
     }
 
     fn start_next(&mut self) {
-        if self.active.is_some() || self.scanning.is_some() {
+        if self.shutting_down || self.active.is_some() || self.scanning.is_some() {
+            return;
+        }
+        if self.store.has_paused_tasks().unwrap_or(false) {
             return;
         }
         let next = self
@@ -357,7 +383,11 @@ impl Engine {
     }
 
     fn begin_scan(&mut self, task_id: TaskId) {
-        if self.active.is_some() || self.scanning.is_some() {
+        if self.shutting_down
+            || self.active.is_some()
+            || self.scanning.is_some()
+            || self.store.has_paused_tasks().unwrap_or(false)
+        {
             return;
         }
         let task = match self.store.task(task_id) {
@@ -454,6 +484,9 @@ impl Engine {
     }
 
     fn recover(&mut self) {
+        if self.active.is_some() || self.scanning.is_some() {
+            return;
+        }
         let _ = self.store.purge_history(now_ms());
         let tasks = self.store.recoverable_tasks().unwrap_or_default();
         let mut changed: Vec<(TaskId, TaskState)> = Vec::new();
@@ -473,6 +506,9 @@ impl Engine {
                 let _ = self
                     .store
                     .set_task_error(task.id, Some("interrupted during scan"));
+                let _ = self
+                    .store
+                    .set_history_expiry(task.id, self.history_expiry());
                 cancelled.push(task.id);
             }
             if matches!(new_state, TaskState::Paused | TaskState::Queued)
@@ -543,8 +579,13 @@ impl Engine {
     }
 
     fn set_preferences(&mut self, preferences: Preferences) {
-        let _ = self.store.set_preferences(&preferences);
-        self.emit(EngineEvent::PreferencesChanged { preferences });
+        match self.store.set_preferences(&preferences) {
+            Ok(()) => self.emit(EngineEvent::PreferencesChanged { preferences }),
+            Err(error) => self.emit(EngineEvent::LogLine {
+                task_id: 0,
+                line: format!("could not save preferences: {error}"),
+            }),
+        }
     }
 
     fn cancel_task(&mut self, task_id: TaskId) {
@@ -555,18 +596,7 @@ impl Engine {
         let state = self.store.task(task_id).map(|task| task.state).ok();
         match state {
             Some(TaskState::Queued | TaskState::Paused) => {
-                let _ = self.store.set_task_state(task_id, TaskState::Cancelled);
-                self.tasks.remove(&task_id);
-                self.emit(EngineEvent::TaskStateChanged {
-                    task_id,
-                    state: TaskState::Cancelled,
-                });
-                self.emit(EngineEvent::TaskFinished {
-                    task_id,
-                    outcome: TaskOutcome::Cancelled,
-                });
-                self.emit_task_list();
-                self.start_next();
+                self.finish_task(task_id, TaskOutcome::Cancelled, None);
             }
             Some(TaskState::Scanning) => {
                 if let Some(control) = self.tasks.get(&task_id) {
@@ -622,7 +652,7 @@ impl Engine {
     }
 
     fn start_runner(&mut self, task_id: TaskId) {
-        if self.active.is_some() {
+        if self.shutting_down || self.active.is_some() {
             return;
         }
         let Some(control) = self.tasks.get(&task_id) else {
@@ -663,6 +693,33 @@ impl Engine {
         self.runners.insert(task_id, handle);
     }
 
+    fn persist_entry_update(&mut self, task_id: TaskId, snapshot: &EntrySnapshot) {
+        let target_id = self
+            .tasks
+            .get(&task_id)
+            .and_then(|control| control.targets.first())
+            .map(|target| target.id);
+        let _ = self.store.set_entry_status(
+            snapshot.id,
+            snapshot.status,
+            snapshot.error_message.as_deref(),
+        );
+        if let Some(hash) = &snapshot.source_hash {
+            let _ = self.store.set_entry_hash(snapshot.id, hash);
+        }
+        if let Some(target_id) = target_id
+            && snapshot.status != EntryStatus::ScanError
+        {
+            let _ = self.store.set_target_state(
+                snapshot.id,
+                target_id,
+                snapshot.status,
+                snapshot.target_hash.as_deref(),
+                snapshot.error_message.as_deref(),
+            );
+        }
+    }
+
     fn handle_internal(&mut self, internal: Internal) {
         match internal {
             Internal::ScanProgress {
@@ -681,30 +738,7 @@ impl Engine {
                 task_id,
                 entry: snapshot,
             } => {
-                let target_id = self
-                    .tasks
-                    .get(&task_id)
-                    .and_then(|control| control.targets.first())
-                    .map(|target| target.id);
-                let _ = self.store.set_entry_status(
-                    snapshot.id,
-                    snapshot.status,
-                    snapshot.error_message.as_deref(),
-                );
-                if let Some(hash) = &snapshot.source_hash {
-                    let _ = self.store.set_entry_hash(snapshot.id, hash);
-                }
-                if let Some(target_id) = target_id
-                    && snapshot.status != EntryStatus::ScanError
-                {
-                    let _ = self.store.set_target_state(
-                        snapshot.id,
-                        target_id,
-                        snapshot.status,
-                        snapshot.target_hash.as_deref(),
-                        snapshot.error_message.as_deref(),
-                    );
-                }
+                self.persist_entry_update(task_id, &snapshot);
                 self.emit(EngineEvent::EntryUpdated {
                     task_id,
                     entry: snapshot,
@@ -790,21 +824,15 @@ impl Engine {
     }
 
     fn finish_task(&mut self, task_id: TaskId, outcome: TaskOutcome, error: Option<String>) {
+        if self.shutting_down {
+            return;
+        }
         let state = match outcome {
             TaskOutcome::Success | TaskOutcome::CompletedWithErrors => TaskState::Done,
             TaskOutcome::Cancelled => TaskState::Cancelled,
             TaskOutcome::Failed => TaskState::Failed,
         };
-        let history_days = self
-            .store
-            .preferences()
-            .map(|preferences| preferences.history_days)
-            .unwrap_or(7);
-        let expires_at = if history_days > 0 {
-            Some(now_ms() + i64::from(history_days) * 86_400_000)
-        } else {
-            None
-        };
+        let expires_at = self.history_expiry();
         let _ = self.store.set_history_expiry(task_id, expires_at);
         let _ = self.store.set_task_state(task_id, state);
         if let Some(runner) = self.runners.remove(&task_id) {
@@ -830,6 +858,19 @@ impl Engine {
         self.emit(EngineEvent::TaskFinished { task_id, outcome });
         self.emit_task_list();
         self.start_next();
+    }
+
+    fn history_expiry(&self) -> Option<i64> {
+        let days = self
+            .store
+            .preferences()
+            .map(|preferences| preferences.history_days)
+            .unwrap_or(7);
+        if days > 0 {
+            Some(now_ms() + i64::from(days) * 86_400_000)
+        } else {
+            None
+        }
     }
 
     fn emit_task_list(&self) {

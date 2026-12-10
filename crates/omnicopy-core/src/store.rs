@@ -1,5 +1,7 @@
 use crate::model::*;
+use fs2::FileExt;
 use rusqlite::{Connection, OptionalExtension, params};
+use std::fs::{File, OpenOptions};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -13,10 +15,13 @@ pub enum StoreError {
     Json(#[from] serde_json::Error),
     #[error("task {0} not found")]
     NotFound(TaskId),
+    #[error("database is locked by another OmniCopy process")]
+    Locked,
 }
 
 pub struct Store {
     conn: Connection,
+    _lock: Option<File>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -105,6 +110,9 @@ struct JoinedEntry {
 
 impl Store {
     pub fn open(path: &Path) -> Result<Self, StoreError> {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
         #[cfg(unix)]
         {
             use std::os::unix::fs::OpenOptionsExt;
@@ -114,8 +122,30 @@ impl Store {
                 .mode(0o600)
                 .open(path)?;
         }
+        let lock_path = path.with_file_name(format!(
+            "{}.lock",
+            path.file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+                .unwrap_or_else(|| "omnicopy.db".to_string())
+        ));
+        let lock = OpenOptions::new()
+            .create(true)
+            .read(true)
+            .write(true)
+            .truncate(false)
+            .open(&lock_path)?;
+        match lock.try_lock_exclusive() {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                return Err(StoreError::Locked);
+            }
+            Err(error) => return Err(StoreError::Io(error)),
+        }
         let conn = Connection::open(path)?;
-        let store = Self { conn };
+        let store = Self {
+            conn,
+            _lock: Some(lock),
+        };
         store.configure()?;
         store.migrate()?;
         Ok(store)
@@ -123,7 +153,7 @@ impl Store {
 
     pub fn open_in_memory() -> Result<Self, StoreError> {
         let conn = Connection::open_in_memory()?;
-        let store = Self { conn };
+        let store = Self { conn, _lock: None };
         store.configure()?;
         store.migrate()?;
         Ok(store)
@@ -441,7 +471,10 @@ impl Store {
     }
 
     pub fn delete_task(&mut self, id: TaskId) -> Result<(), StoreError> {
-        self.conn.execute("delete from tasks where id = ?1", [id])?;
+        self.conn.execute(
+            "delete from tasks where id = ?1 and state in ('done','failed','cancelled')",
+            [id],
+        )?;
         Ok(())
     }
 
@@ -546,6 +579,15 @@ impl Store {
             .query_map([], |row| row.get::<_, TaskId>(0))?
             .collect::<Result<Vec<_>, _>>()?;
         ids.into_iter().map(|id| self.task(id)).collect()
+    }
+
+    pub fn has_paused_tasks(&self) -> Result<bool, StoreError> {
+        let count: i64 = self.conn.query_row(
+            "select count(*) from tasks where state = 'paused'",
+            [],
+            |row| row.get(0),
+        )?;
+        Ok(count > 0)
     }
 
     pub fn targets(&self, task_id: TaskId) -> Result<Vec<TargetRecord>, StoreError> {

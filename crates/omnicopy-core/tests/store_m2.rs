@@ -1,5 +1,5 @@
 use omnicopy_core::model::*;
-use omnicopy_core::store::Store;
+use omnicopy_core::store::{Store, StoreError};
 use std::path::PathBuf;
 use tempfile::tempdir;
 
@@ -86,6 +86,27 @@ fn all_and_queued_tasks_are_ordered_by_creation() {
         .map(|task| task.id)
         .collect();
     assert_eq!(queued, vec![second, third]);
+}
+
+#[test]
+fn second_store_on_the_same_file_is_refused() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("db.sqlite");
+    let first = Store::open(&path).unwrap();
+    assert!(matches!(Store::open(&path), Err(StoreError::Locked)));
+    drop(first);
+    assert!(Store::open(&path).is_ok());
+}
+
+#[test]
+fn paused_tasks_are_reported_for_queue_gating() {
+    let mut store = Store::open_in_memory().unwrap();
+    let id = store.create_task(&task()).unwrap().id;
+    assert!(!store.has_paused_tasks().unwrap());
+    store.set_task_state(id, TaskState::Paused).unwrap();
+    assert!(store.has_paused_tasks().unwrap());
+    store.set_task_state(id, TaskState::Queued).unwrap();
+    assert!(!store.has_paused_tasks().unwrap());
 }
 
 #[test]

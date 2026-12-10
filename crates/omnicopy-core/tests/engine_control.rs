@@ -251,7 +251,7 @@ fn stop_after_finish_does_not_regress_the_state() {
 
 #[cfg(unix)]
 #[test]
-fn dropping_the_engine_cancels_and_cleans_parts() {
+fn dropping_the_engine_pauses_and_cleans_parts() {
     let dir = tempdir().unwrap();
     let dst = dir.path().join("dst");
     let db = dir.path().join("db.sqlite");
@@ -274,7 +274,7 @@ fn dropping_the_engine_cancels_and_cleans_parts() {
     drop(engine);
 
     let store = Store::open(&db).unwrap();
-    assert_eq!(store.task(id).unwrap().state, TaskState::Cancelled);
+    assert_eq!(store.task(id).unwrap().state, TaskState::Paused);
     let entries = store.entries(id).unwrap();
     assert!(
         !entries

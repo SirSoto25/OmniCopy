@@ -21,7 +21,6 @@ pub struct App {
     _instance: Option<InstanceLock>,
     pub state: AppState,
     fatal: Option<String>,
-    pending_start: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -38,6 +37,7 @@ pub enum Message {
     Tab(Tab),
     SelectTask(TaskId),
     DeleteTask(TaskId),
+    CancelTask(TaskId),
     ClearHistory,
     CycleThreads,
     CycleHash,
@@ -298,6 +298,11 @@ impl AppState {
                         ..TaskView::default()
                     });
                 }
+                if let Some(summary) = self.tasks.iter().find(|task| task.id == task_id)
+                    && let Some(task) = self.task.as_mut()
+                {
+                    task.totals = summary.totals;
+                }
             }
             EngineEvent::PreferencesChanged { preferences } => {
                 self.verify_after_copy = preferences.verify_after_copy;
@@ -325,6 +330,12 @@ impl AppState {
                 if let Some(summary) = self.tasks.iter_mut().find(|task| task.id == task_id) {
                     summary.state = new_state;
                 }
+                if self.selected == Some(task_id)
+                    && self.tasks.iter().any(|task| task.id != task_id)
+                {
+                    self.selected = None;
+                    self.task = None;
+                }
             }
         }
     }
@@ -347,7 +358,6 @@ impl App {
                     _instance: Some(instance),
                     state: initial_state(),
                     fatal: None,
-                    pending_start: false,
                 }
             }
             Err(error) => Self {
@@ -355,7 +365,6 @@ impl App {
                 _instance: None,
                 state: initial_state(),
                 fatal: Some(error),
-                pending_start: false,
             },
         }
     }
@@ -367,33 +376,24 @@ impl App {
                     for event in engine.drain_events(10_000) {
                         state.state.apply_event(event);
                     }
-                    if state.pending_start
-                        && let Some(task) = &state.state.task
-                    {
-                        let _ = engine.start(task.id);
-                        state.pending_start = false;
-                    }
                     if state.state.selected.is_none() && !state.state.tasks.is_empty() {
-                        let id = state.state.tasks[0].id;
+                        let id = state
+                            .state
+                            .tasks
+                            .iter()
+                            .find(|task| {
+                                matches!(task.state, TaskState::Scanning | TaskState::Running)
+                            })
+                            .or_else(|| state.state.tasks.first())
+                            .map(|task| task.id)
+                            .unwrap();
                         state.state.selected = Some(id);
                         let _ = engine.load_task(id);
                     }
                 }
             }
             Message::Start => {
-                let needs_new_task = state
-                    .state
-                    .task
-                    .as_ref()
-                    .map(|task| task.state.is_terminal())
-                    .unwrap_or(true);
-                if needs_new_task {
-                    if create_task_from_selection(state) {
-                        state.pending_start = true;
-                    }
-                } else if let (Some(engine), Some(task)) = (&state.engine, &state.state.task) {
-                    let _ = engine.start(task.id);
-                }
+                create_task_from_selection(state);
             }
             Message::Pause => {
                 if let (Some(engine), Some(task)) = (&state.engine, &state.state.task) {
@@ -454,6 +454,11 @@ impl App {
             Message::DeleteTask(id) => {
                 if let Some(engine) = &state.engine {
                     let _ = engine.delete_task(id);
+                }
+            }
+            Message::CancelTask(id) => {
+                if let Some(engine) = &state.engine {
+                    let _ = engine.cancel_task(id);
                 }
             }
             Message::ClearHistory => {
@@ -556,16 +561,9 @@ fn create_task_from_selection(app: &mut App) -> bool {
         return false;
     };
     let (Some(source), Some(target)) = (app.state.source.clone(), app.state.target.clone()) else {
+        app.state.error = Some("Pick a source and a target first.".to_string());
         return false;
     };
-    if app
-        .state
-        .task
-        .as_ref()
-        .is_some_and(|task| !task.state.is_terminal())
-    {
-        return false;
-    }
     let task = NewTask {
         kind: TaskKind::Copy,
         sources: vec![source],
@@ -575,6 +573,7 @@ fn create_task_from_selection(app: &mut App) -> bool {
     };
     match engine.create_task(task) {
         Ok(_) => {
+            app.state.selected = None;
             app.state.task = None;
             app.state.error = None;
             true
@@ -603,14 +602,6 @@ fn open_engine() -> Result<(EngineHandle, InstanceLock), String> {
 }
 
 fn toolbar(state: &AppState) -> Element<'_, Message> {
-    let control = ControlState::new(
-        state
-            .task
-            .as_ref()
-            .map(|task| task.state)
-            .unwrap_or(TaskState::Queued),
-        state.task.is_some(),
-    );
     let status = match &state.task {
         Some(task) => format!(
             "{}  {:.1}%  {}",
@@ -625,7 +616,7 @@ fn toolbar(state: &AppState) -> Element<'_, Message> {
             text("OmniCopy").size(20),
             button("Source").on_press(Message::PickSource),
             button("Target").on_press(Message::PickTarget),
-            button("Start").on_press_maybe(control.can_start().then_some(Message::Start)),
+            button("Start").on_press(Message::Start),
             button(if state.preferences_draft.verify_after_copy {
                 "Verify: on"
             } else {
@@ -661,15 +652,21 @@ fn sidebar_view(state: &AppState) -> Element<'_, Message> {
         content = content.push(text("No tasks yet").size(12));
     }
     if let Some(selected) = state.selected {
-        let terminal = state
+        let selected_state = state
             .tasks
             .iter()
             .find(|task| task.id == selected)
-            .map(|task| task.state.is_terminal())
-            .unwrap_or(false);
-        if terminal {
-            content =
-                content.push(button("Delete selected").on_press(Message::DeleteTask(selected)));
+            .map(|task| task.state);
+        match selected_state {
+            Some(state) if state.is_terminal() => {
+                content =
+                    content.push(button("Delete selected").on_press(Message::DeleteTask(selected)));
+            }
+            Some(_) => {
+                content =
+                    content.push(button("Cancel selected").on_press(Message::CancelTask(selected)));
+            }
+            None => {}
         }
     }
     content = content.push(button("Clear history").on_press(Message::ClearHistory));
@@ -710,7 +707,7 @@ fn tabs() -> Element<'static, Message> {
     row![
         button(text("File List")).on_press(Message::Tab(Tab::FileList)),
         button(text("Target")),
-        button(text("Options")),
+        button(text("Options")).on_press(Message::Tab(Tab::Options)),
         button(text("Status")),
         button(text("Log")),
     ]
@@ -856,11 +853,12 @@ fn hash_label(algorithm: HashAlgorithm) -> &'static str {
     }
 }
 
-fn history_label(days: u32) -> &'static str {
+fn history_label(days: u32) -> String {
     match days {
-        0 => "Forever",
-        1 => "1 day",
-        _ => "1 week",
+        0 => "Forever".to_string(),
+        1 => "1 day".to_string(),
+        7 => "1 week".to_string(),
+        other => format!("{other} days"),
     }
 }
 
@@ -875,5 +873,66 @@ fn state_label(state: TaskState) -> &'static str {
         TaskState::Done => "Done",
         TaskState::Failed => "Failed",
         TaskState::Cancelled => "Cancelled",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+    use tempfile::tempdir;
+
+    fn test_app() -> App {
+        let engine = spawn(Store::open_in_memory().unwrap(), Arc::new(SystemPlatform)).unwrap();
+        App {
+            engine: Some(engine),
+            _instance: None,
+            state: AppState::default(),
+            fatal: None,
+        }
+    }
+
+    fn pump_until(app: &mut App, predicate: impl Fn(&App) -> bool) {
+        for _ in 0..300 {
+            let _ = App::update(app, Message::Poll);
+            if predicate(app) {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        panic!("condition not met");
+    }
+
+    fn source(root: &std::path::Path, name: &str) -> PathBuf {
+        let path = root.join(name);
+        fs::create_dir_all(&path).unwrap();
+        fs::write(path.join("a.txt"), b"x").unwrap();
+        path
+    }
+
+    #[test]
+    fn start_creates_a_task_and_queues_another_while_one_runs() {
+        let dir = tempdir().unwrap();
+        let mut app = test_app();
+        app.state.source = Some(source(dir.path(), "a"));
+        app.state.target = Some(dir.path().join("out-a"));
+        let _ = App::update(&mut app, Message::Start);
+        pump_until(&mut app, |app| app.state.tasks.len() == 1);
+
+        app.state.source = Some(source(dir.path(), "b"));
+        app.state.target = Some(dir.path().join("out-b"));
+        let _ = App::update(&mut app, Message::Start);
+        pump_until(&mut app, |app| app.state.tasks.len() == 2);
+        assert_eq!(app.state.tasks.len(), 2);
+    }
+
+    #[test]
+    fn options_tab_is_reachable_and_save_keeps_the_draft() {
+        let mut app = test_app();
+        let _ = App::update(&mut app, Message::Tab(Tab::Options));
+        assert_eq!(app.state.tab, Tab::Options);
+        app.state.preferences_draft.threads = 2;
+        let _ = App::update(&mut app, Message::SavePreferences);
+        assert_eq!(app.state.preferences.threads, 2);
     }
 }
