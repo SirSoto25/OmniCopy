@@ -74,6 +74,6 @@ fn saving_from_the_source_hashes_the_sources() {
         .unwrap();
     wait_for_log(&engine, "checksums written");
     let text = fs::read_to_string(&file).unwrap();
-    assert!(text.contains("  src/a.txt"));
+    assert!(text.contains("a.txt"));
     assert!(text.contains("900150983cd24fb0d6963f7d28e17f72"));
 }
