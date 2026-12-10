@@ -94,6 +94,7 @@ fn entries_loaded_resets_scroll_and_indexes_rows() {
             source_hash: None,
             target_hash: None,
             error_message: None,
+            targets: Vec::new(),
         })
         .collect();
     state.apply_event(EngineEvent::EntriesLoaded {
@@ -124,6 +125,7 @@ fn entry_updates_replace_the_matching_row() {
             source_hash: None,
             target_hash: None,
             error_message: None,
+            targets: Vec::new(),
         }],
     });
     state.apply_event(EngineEvent::EntryUpdated {
@@ -137,6 +139,7 @@ fn entry_updates_replace_the_matching_row() {
             source_hash: Some("aa".into()),
             target_hash: Some("aa".into()),
             error_message: None,
+            targets: Vec::new(),
         },
     });
     assert_eq!(state.task.as_ref().unwrap().files.len(), 1);
