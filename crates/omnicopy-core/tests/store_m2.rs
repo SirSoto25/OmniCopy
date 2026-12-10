@@ -93,7 +93,10 @@ fn second_store_on_the_same_file_is_refused() {
     let dir = tempdir().unwrap();
     let path = dir.path().join("db.sqlite");
     let first = Store::open(&path).unwrap();
-    assert!(matches!(Store::open(&path), Err(StoreError::Locked)));
+    match Store::open(&path) {
+        Err(StoreError::Locked) => {}
+        other => panic!("second open returned {other:?}"),
+    }
     drop(first);
     assert!(Store::open(&path).is_ok());
 }

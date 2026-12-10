@@ -136,12 +136,17 @@ impl Store {
             .read(true)
             .write(true)
             .truncate(false)
-            .open(&lock_path)?;
+            .open(&lock_path)
+            .map_err(|error| {
+                if is_lock_contention(&error) {
+                    StoreError::Locked
+                } else {
+                    StoreError::Io(error)
+                }
+            })?;
         match lock.try_lock_exclusive() {
             Ok(()) => {}
-            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
-                return Err(StoreError::Locked);
-            }
+            Err(error) if is_lock_contention(&error) => return Err(StoreError::Locked),
             Err(error) => return Err(StoreError::Io(error)),
         }
         let key = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
@@ -633,6 +638,13 @@ fn path_to_string(path: &Path) -> String {
 fn locked_paths() -> &'static Mutex<HashSet<PathBuf>> {
     static LOCKED: OnceLock<Mutex<HashSet<PathBuf>>> = OnceLock::new();
     LOCKED.get_or_init(|| Mutex::new(HashSet::new()))
+}
+
+fn is_lock_contention(error: &std::io::Error) -> bool {
+    if error.kind() == std::io::ErrorKind::WouldBlock {
+        return true;
+    }
+    matches!(error.raw_os_error(), Some(32 | 33))
 }
 
 impl Drop for Store {
