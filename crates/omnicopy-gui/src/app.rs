@@ -80,6 +80,7 @@ pub enum Tab {
     Options,
     Status,
     Log,
+    About,
 }
 
 pub struct AppState {
@@ -782,6 +783,7 @@ impl App {
             Tab::Target => crate::views::target_tab::view(&state.state),
             Tab::Status => status_view(&state.state),
             Tab::Log => log_view(&state.state),
+            Tab::About => about_view(),
         };
         let main = column![tabs(), content]
             .spacing(12)
@@ -1014,6 +1016,7 @@ fn tabs() -> Element<'static, Message> {
         button(text("Options")).on_press(Message::Tab(Tab::Options)),
         button(text("Status")).on_press(Message::Tab(Tab::Status)),
         button(text("Log")).on_press(Message::Tab(Tab::Log)),
+        button(text("About")).on_press(Message::Tab(Tab::About)),
     ]
     .spacing(6)
     .into()
@@ -1267,6 +1270,15 @@ fn history_label(days: u32) -> String {
         7 => "1 week".to_string(),
         other => format!("{other} days"),
     }
+}
+
+fn about_view() -> Element<'static, Message> {
+    let mut content = column![text("About OmniCopy").size(16)].spacing(6);
+    for (label, value) in crate::views::about::about_lines() {
+        content =
+            content.push(row![text(label).width(90).size(12), text(value).size(12),].spacing(8));
+    }
+    container(content).padding(16).into()
 }
 
 fn status_view(state: &AppState) -> Element<'_, Message> {

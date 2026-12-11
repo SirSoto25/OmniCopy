@@ -1,0 +1,9 @@
+[Desktop Entry]
+Name=OmniCopy
+Comment=Fast, verifiable file copy
+Exec=omnicopy-gui
+Icon=omnicopy
+Terminal=false
+Type=Application
+Categories=Utility;FileTools;
+Keywords=copy;move;verify;checksum;
