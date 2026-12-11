@@ -8,6 +8,13 @@ use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum DestinationMode {
+    #[default]
+    Replace,
+    NoReplace,
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct CopyControl {
     pub cancel: CancelToken,
@@ -47,6 +54,29 @@ pub fn copy_file(
     options: &CopyOptions,
     control: &CopyControl,
     should_skip: &dyn Fn() -> bool,
+    on_progress: impl FnMut(u64),
+) -> Result<CopyOutcome, CopyError> {
+    copy_file_with_mode(
+        source,
+        dest,
+        target_root,
+        options,
+        control,
+        should_skip,
+        DestinationMode::Replace,
+        on_progress,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn copy_file_with_mode(
+    source: &Path,
+    dest: &Path,
+    target_root: &Path,
+    options: &CopyOptions,
+    control: &CopyControl,
+    should_skip: &dyn Fn() -> bool,
+    mode: DestinationMode,
     mut on_progress: impl FnMut(u64),
 ) -> Result<CopyOutcome, CopyError> {
     let started = Instant::now();
@@ -143,8 +173,16 @@ pub fn copy_file(
         return Err(error);
     }
 
-    fs::rename(&part, dest).map_err(|source_error| {
+    let rename = match mode {
+        DestinationMode::Replace => crate::atomic::replace(&part, dest),
+        DestinationMode::NoReplace => crate::atomic::rename_no_replace(&part, dest),
+    };
+    rename.map_err(|source_error| {
         let _ = fs::remove_file(&part);
+        if mode == DestinationMode::NoReplace && source_error.kind() == io::ErrorKind::AlreadyExists
+        {
+            return CopyError::Exists(dest.to_path_buf());
+        }
         CopyError::Io {
             path: dest.to_path_buf(),
             source: source_error,

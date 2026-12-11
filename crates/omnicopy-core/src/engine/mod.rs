@@ -1,6 +1,6 @@
 use crate::checksum::{self, ChecksumVerdict};
 use crate::conflict::{ConflictDecision, FileMeta, decide, free_name};
-use crate::copy::{CopyControl, CopyError, copy_file};
+use crate::copy::{CopyControl, CopyError, DestinationMode, copy_file_with_mode};
 use crate::hash::{hash_file, verify_file};
 use crate::model::{
     ConflictPolicy, EntryId, EntryKind, EntryStatus, HashAlgorithm, NewTask, PathMode, Preferences,
@@ -22,7 +22,9 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 pub mod event;
 
-pub use event::{ConflictFile, EngineEvent, EntrySnapshot, TaskOutcome, TaskSummary};
+pub use event::{
+    ConflictFile, EngineEvent, EntrySnapshot, TargetSnapshot, TaskOutcome, TaskSummary,
+};
 
 #[derive(Debug, thiserror::Error)]
 pub enum EngineError {
@@ -58,6 +60,9 @@ enum Command {
         apply_to_all: bool,
     },
     RetryFailed(TaskId),
+    LoadTargets,
+    AddFavorite(PathBuf),
+    RemoveFavorite(PathBuf),
     ExportReport {
         task_id: TaskId,
         path: PathBuf,
@@ -138,6 +143,14 @@ enum Internal {
     },
 }
 
+struct TargetResult {
+    target_id: TargetId,
+    dest_path: PathBuf,
+    status: EntryStatus,
+    hash: Option<String>,
+    error: Option<String>,
+}
+
 struct TaskControl {
     control: CopyControl,
     targets: Vec<TargetRecord>,
@@ -198,6 +211,24 @@ impl EngineHandle {
                 policy,
                 apply_to_all,
             })
+            .map_err(|_| EngineError::Stopped)
+    }
+
+    pub fn load_targets(&self) -> Result<(), EngineError> {
+        self.commands
+            .send(Command::LoadTargets)
+            .map_err(|_| EngineError::Stopped)
+    }
+
+    pub fn add_favorite(&self, path: PathBuf) -> Result<(), EngineError> {
+        self.commands
+            .send(Command::AddFavorite(path))
+            .map_err(|_| EngineError::Stopped)
+    }
+
+    pub fn remove_favorite(&self, path: PathBuf) -> Result<(), EngineError> {
+        self.commands
+            .send(Command::RemoveFavorite(path))
             .map_err(|_| EngineError::Stopped)
     }
 
@@ -523,6 +554,15 @@ impl Engine {
                 apply_to_all,
             } => self.resolve_conflict(task_id, entry_id, policy, apply_to_all),
             Command::RetryFailed(id) => self.retry_failed(id),
+            Command::LoadTargets => self.emit_targets(),
+            Command::AddFavorite(path) => {
+                let _ = self.store.add_favorite(&path, now_ms());
+                self.emit_targets();
+            }
+            Command::RemoveFavorite(path) => {
+                let _ = self.store.remove_favorite(&path);
+                self.emit_targets();
+            }
             Command::Test { sources, reply } => self.test_sources(sources, reply),
             Command::Verify(id) => self.verify_task(id),
             Command::SaveChecksums {
@@ -1194,6 +1234,26 @@ impl Engine {
     }
 
     fn persist_entry_update(&mut self, task_id: TaskId, snapshot: &EntrySnapshot) {
+        if !snapshot.targets.is_empty() {
+            for target in &snapshot.targets {
+                let _ = self.store.set_target_state(
+                    snapshot.id,
+                    target.target_id,
+                    target.status,
+                    target.target_hash.as_deref(),
+                    target.error_message.as_deref(),
+                );
+            }
+            let _ = self.store.set_entry_status(
+                snapshot.id,
+                snapshot.status,
+                snapshot.error_message.as_deref(),
+            );
+            if let Some(hash) = &snapshot.source_hash {
+                let _ = self.store.set_entry_hash(snapshot.id, hash);
+            }
+            return;
+        }
         let target_id = self
             .tasks
             .get(&task_id)
@@ -1400,6 +1460,11 @@ impl Engine {
             TaskOutcome::Cancelled => TaskState::Cancelled,
             TaskOutcome::Failed => TaskState::Failed,
         };
+        let targets_for_recent = self
+            .store
+            .task(task_id)
+            .map(|task| task.targets)
+            .unwrap_or_default();
         let expires_at = self.history_expiry();
         let _ = self.store.set_history_expiry(task_id, expires_at);
         let _ = self.store.set_task_state(task_id, state);
@@ -1422,9 +1487,13 @@ impl Engine {
                 line: error,
             });
         }
+        for target in &targets_for_recent {
+            let _ = self.store.remember_recent(target.clone(), now_ms());
+        }
         self.emit(EngineEvent::TaskStateChanged { task_id, state });
         self.emit(EngineEvent::TaskFinished { task_id, outcome });
         self.emit_task_list();
+        self.emit_targets();
         self.start_next();
     }
 
@@ -1439,6 +1508,12 @@ impl Engine {
         } else {
             None
         }
+    }
+
+    fn emit_targets(&self) {
+        let favorites = self.store.favorites().unwrap_or_default();
+        let recents = self.store.recents().unwrap_or_default();
+        self.emit(EngineEvent::Targets { favorites, recents });
     }
 
     fn emit_task_list(&self) {
@@ -1457,9 +1532,20 @@ impl Engine {
             })
             .collect();
         self.emit(EngineEvent::TaskList { tasks });
+        self.emit_queue_state();
+    }
+
+    fn emit_queue_state(&self) {
+        let busy = self.active.is_some()
+            || self.scanning.is_some()
+            || self.store.has_queued_tasks().unwrap_or(false);
+        self.emit(EngineEvent::QueueIdle { idle: !busy });
     }
 
     fn emit(&self, event: EngineEvent) {
+        if std::env::var_os("OMNICOPY_DEBUG_EVENTS").is_some() {
+            eprintln!("{event:?}");
+        }
         let _ = self.events.send(event);
     }
 }
@@ -1592,6 +1678,7 @@ fn run_test_sources(
                 source_hash: None,
                 error_message: None,
                 targets: Vec::new(),
+                target_roots: Vec::new(),
             };
             match hash_file(
                 &entry.source_path,
@@ -1656,11 +1743,7 @@ fn run_verify(
             });
             return;
         }
-        let Some(destination) = entry.targets.first().map(|target| target.dest_path.clone()) else {
-            failed += 1;
-            continue;
-        };
-        let Some(expected) = entry.source_hash.as_deref() else {
+        let Some(expected) = entry.source_hash.clone() else {
             failed += 1;
             let _ = tx.send(Internal::EntryUpdated {
                 task_id,
@@ -1674,46 +1757,82 @@ fn run_verify(
             });
             continue;
         };
-        match verify_file(&destination, expected, algorithm, &control.cancel) {
-            Ok(true) => {
-                let _ = tx.send(Internal::EntryUpdated {
-                    task_id,
-                    entry: updated_snapshot(
-                        entry,
-                        EntryStatus::Verified,
-                        Some(expected.to_string()),
-                        Some(expected.to_string()),
-                        None,
-                    ),
-                });
-            }
-            Ok(false) => {
-                failed += 1;
-                let _ = tx.send(Internal::EntryUpdated {
-                    task_id,
-                    entry: updated_snapshot(
-                        entry,
-                        EntryStatus::Mismatch,
-                        Some(expected.to_string()),
-                        None,
-                        Some("hash mismatch".to_string()),
-                    ),
-                });
-            }
-            Err(error) => {
-                failed += 1;
-                let _ = tx.send(Internal::EntryUpdated {
-                    task_id,
-                    entry: updated_snapshot(
-                        entry,
-                        EntryStatus::Error,
-                        None,
-                        None,
-                        Some(error.to_string()),
-                    ),
-                });
+        let mut target_results = Vec::new();
+        for target in &entry.targets {
+            match verify_file(&target.dest_path, &expected, algorithm, &control.cancel) {
+                Ok(true) => target_results.push(TargetResult {
+                    target_id: target.target_id,
+                    dest_path: target.dest_path.clone(),
+                    status: EntryStatus::Verified,
+                    hash: Some(expected.clone()),
+                    error: None,
+                }),
+                Ok(false) => {
+                    let actual =
+                        hash_file(&target.dest_path, algorithm, &control.cancel, |_| {}).ok();
+                    target_results.push(TargetResult {
+                        target_id: target.target_id,
+                        dest_path: target.dest_path.clone(),
+                        status: EntryStatus::Mismatch,
+                        hash: actual,
+                        error: Some("hash mismatch".to_string()),
+                    });
+                }
+                Err(error) => target_results.push(TargetResult {
+                    target_id: target.target_id,
+                    dest_path: target.dest_path.clone(),
+                    status: EntryStatus::Error,
+                    hash: None,
+                    error: Some(error.to_string()),
+                }),
             }
         }
+        if target_results.is_empty() {
+            failed += 1;
+            continue;
+        }
+        let verified = target_results
+            .iter()
+            .filter(|result| result.status == EntryStatus::Verified)
+            .count();
+        let status = if verified == target_results.len() {
+            EntryStatus::Verified
+        } else if verified > 0 {
+            EntryStatus::Partial
+        } else if target_results
+            .iter()
+            .any(|result| result.status == EntryStatus::Mismatch)
+        {
+            EntryStatus::Mismatch
+        } else {
+            EntryStatus::Error
+        };
+        if status != EntryStatus::Verified {
+            failed += 1;
+        }
+        let mut snapshot = updated_snapshot(
+            entry,
+            status,
+            Some(expected),
+            target_results.iter().find_map(|result| result.hash.clone()),
+            target_results
+                .iter()
+                .find_map(|result| result.error.clone()),
+        );
+        snapshot.targets = target_results
+            .iter()
+            .map(|result| TargetSnapshot {
+                target_id: result.target_id,
+                dest_path: result.dest_path.clone(),
+                status: result.status,
+                target_hash: result.hash.clone(),
+                error_message: result.error.clone(),
+            })
+            .collect();
+        let _ = tx.send(Internal::EntryUpdated {
+            task_id,
+            entry: snapshot,
+        });
     }
     let outcome = if failed > 0 {
         TaskOutcome::CompletedWithErrors
@@ -1740,6 +1859,17 @@ fn snapshot_of(entry: &StoredEntry) -> EntrySnapshot {
             .first()
             .and_then(|target| target.target_hash.clone()),
         error_message: entry.error_message.clone(),
+        targets: entry
+            .targets
+            .iter()
+            .map(|target| TargetSnapshot {
+                target_id: target.target_id,
+                dest_path: target.dest_path.clone(),
+                status: target.status,
+                target_hash: target.target_hash.clone(),
+                error_message: target.error_message.clone(),
+            })
+            .collect(),
     }
 }
 
@@ -1759,6 +1889,7 @@ fn updated_snapshot(
         source_hash,
         target_hash,
         error_message: error,
+        targets: Vec::new(),
     }
 }
 
@@ -1796,34 +1927,59 @@ fn run_entries(
             failed += 1;
             continue;
         }
-        let Some(destination) = entry.targets.first().map(|target| target.dest_path.clone()) else {
-            failed += 1;
-            continue;
-        };
-        match fs::create_dir_all(&destination) {
-            Ok(()) => {
-                let _ = tx.send(Internal::EntryUpdated {
-                    task_id,
-                    entry: updated_snapshot(entry, EntryStatus::Copied, None, None, None),
-                });
-            }
-            Err(error) => {
-                failed += 1;
-                let _ = tx.send(Internal::EntryUpdated {
-                    task_id,
-                    entry: updated_snapshot(
-                        entry,
-                        EntryStatus::Error,
-                        None,
-                        None,
-                        Some(error.to_string()),
-                    ),
-                });
+        let mut dir_results = Vec::new();
+        for target in &entry.targets {
+            match fs::create_dir_all(&target.dest_path) {
+                Ok(()) => dir_results.push(TargetResult {
+                    target_id: target.target_id,
+                    dest_path: target.dest_path.clone(),
+                    status: EntryStatus::Copied,
+                    hash: None,
+                    error: None,
+                }),
+                Err(error) => {
+                    failed += 1;
+                    dir_results.push(TargetResult {
+                        target_id: target.target_id,
+                        dest_path: target.dest_path.clone(),
+                        status: EntryStatus::Error,
+                        hash: None,
+                        error: Some(error.to_string()),
+                    });
+                }
             }
         }
+        let dir_ok = dir_results
+            .iter()
+            .all(|result| result.status == EntryStatus::Copied);
+        let dir_status = if dir_ok {
+            EntryStatus::Copied
+        } else if dir_results
+            .iter()
+            .any(|result| result.status == EntryStatus::Copied)
+        {
+            EntryStatus::Partial
+        } else {
+            EntryStatus::Error
+        };
+        let dir_error = dir_results.iter().find_map(|result| result.error.clone());
+        let mut snapshot = updated_snapshot(entry, dir_status, None, None, dir_error);
+        snapshot.targets = dir_results
+            .iter()
+            .map(|result| TargetSnapshot {
+                target_id: result.target_id,
+                dest_path: result.dest_path.clone(),
+                status: result.status,
+                target_hash: None,
+                error_message: result.error.clone(),
+            })
+            .collect();
+        let _ = tx.send(Internal::EntryUpdated {
+            task_id,
+            entry: snapshot,
+        });
     }
 
-    let target_root = task.targets.first().cloned().unwrap_or_default();
     let bytes_done = Arc::new(AtomicU64::new(0));
     let files_done = Arc::new(AtomicU32::new(0));
     let files_skipped = Arc::new(AtomicU32::new(0));
@@ -1908,106 +2064,115 @@ fn run_entries(
         let worker_skipped = files_skipped.clone();
         let worker_failed = files_failed.clone();
         let worker_tx = tx.clone();
-        let worker_root = target_root.clone();
         let worker_policy = conflict_policy.clone();
+        let default_target_root = task.targets.first().cloned();
         let worker_conflict_lock = conflict_lock.clone();
         workers.push(thread::spawn(move || {
             while let Ok(entry) = receiver.recv() {
                 if worker_control.cancel.is_cancelled() {
                     break;
                 }
-                let Some(destination) =
-                    entry.targets.first().map(|target| target.dest_path.clone())
-                else {
+                let targets: Vec<_> = entry.targets.clone();
+                if targets.is_empty() {
                     worker_failed.fetch_add(1, Ordering::Relaxed);
                     continue;
-                };
-                let mut destination = destination;
+                }
                 worker_current.store(entry.id, Ordering::Relaxed);
                 let _ = worker_tx.send(Internal::EntryUpdated {
                     task_id,
                     entry: updated_snapshot(&entry, EntryStatus::Writing, None, None, None),
                 });
-                if destination.exists() {
-                    let target_meta = fs::metadata(&destination)
-                        .map(|metadata| file_meta(&metadata))
-                        .unwrap_or(FileMeta {
-                            size: 0,
-                            modified_ms: None,
-                        });
-                    let source_meta = FileMeta {
-                        size: entry.size,
-                        modified_ms: entry.mtime_ms,
-                    };
-                    let mut policy = *worker_policy.lock().unwrap();
-                    let _conflict_guard = if policy == ConflictPolicy::Ask {
-                        Some(worker_conflict_lock.lock().unwrap())
-                    } else {
-                        None
-                    };
-                    if _conflict_guard.is_some() {
-                        policy = *worker_policy.lock().unwrap();
+                let source_meta = FileMeta {
+                    size: entry.size,
+                    modified_ms: entry.mtime_ms,
+                };
+                let mut source_hash: Option<String> = None;
+                let _ = &mut source_hash;
+                let mut target_results: Vec<TargetResult> = Vec::new();
+                let mut cancelled_here = false;
+                for (target_index, target) in targets.iter().enumerate() {
+                    let target_root = entry
+                        .target_roots
+                        .get(target_index)
+                        .cloned()
+                        .or_else(|| default_target_root.clone())
+                        .unwrap_or_default();
+                    if let Some(parent) = target.dest_path.parent() {
+                        let _ = fs::create_dir_all(parent);
                     }
-                    if policy == ConflictPolicy::Ask {
-                        let (reply_tx, reply_rx) = bounded(1);
-                        let _ = worker_tx.send(Internal::ConflictRequested {
-                            task_id,
-                            entry_id: entry.id,
-                            incoming: ConflictFile {
-                                path: entry.source_path.clone(),
-                                size: source_meta.size,
-                                modified_ms: source_meta.modified_ms,
-                            },
-                            existing: ConflictFile {
-                                path: destination.clone(),
-                                size: target_meta.size,
-                                modified_ms: target_meta.modified_ms,
-                            },
-                            reply: reply_tx,
-                        });
-                        loop {
-                            match reply_rx.recv_timeout(Duration::from_millis(100)) {
-                                Ok(decision) => {
-                                    policy = if decision == ConflictPolicy::Ask {
-                                        ConflictPolicy::Skip
-                                    } else {
-                                        decision
-                                    };
-                                    break;
-                                }
-                                Err(RecvTimeoutError::Timeout) => {
-                                    if worker_control.cancel.is_cancelled() {
+                    let mut destination = target.dest_path.clone();
+                    let mut mode = DestinationMode::Replace;
+                    if destination.exists() {
+                        let target_meta = fs::metadata(&destination)
+                            .map(|metadata| file_meta(&metadata))
+                            .unwrap_or(FileMeta {
+                                size: 0,
+                                modified_ms: None,
+                            });
+                        let mut policy = *worker_policy.lock().unwrap();
+                        let _conflict_guard = if policy == ConflictPolicy::Ask {
+                            Some(worker_conflict_lock.lock().unwrap())
+                        } else {
+                            None
+                        };
+                        if _conflict_guard.is_some() {
+                            policy = *worker_policy.lock().unwrap();
+                        }
+                        if policy == ConflictPolicy::Ask {
+                            let (reply_tx, reply_rx) = bounded(1);
+                            let _ = worker_tx.send(Internal::ConflictRequested {
+                                task_id,
+                                entry_id: entry.id,
+                                incoming: ConflictFile {
+                                    path: entry.source_path.clone(),
+                                    size: source_meta.size,
+                                    modified_ms: source_meta.modified_ms,
+                                },
+                                existing: ConflictFile {
+                                    path: destination.clone(),
+                                    size: target_meta.size,
+                                    modified_ms: target_meta.modified_ms,
+                                },
+                                reply: reply_tx,
+                            });
+                            loop {
+                                match reply_rx.recv_timeout(Duration::from_millis(100)) {
+                                    Ok(decision) => {
+                                        policy = if decision == ConflictPolicy::Ask {
+                                            ConflictPolicy::Skip
+                                        } else {
+                                            decision
+                                        };
+                                        break;
+                                    }
+                                    Err(RecvTimeoutError::Timeout) => {
+                                        if worker_control.cancel.is_cancelled() {
+                                            policy = ConflictPolicy::Skip;
+                                            break;
+                                        }
+                                    }
+                                    Err(RecvTimeoutError::Disconnected) => {
                                         policy = ConflictPolicy::Skip;
                                         break;
                                     }
                                 }
-                                Err(RecvTimeoutError::Disconnected) => {
-                                    policy = ConflictPolicy::Skip;
-                                    break;
-                                }
                             }
                         }
-                    }
-                    match decide(policy, source_meta, target_meta) {
-                        ConflictDecision::Write => {}
-                        ConflictDecision::Skip | ConflictDecision::Ask => {
-                            worker_current.store(-1, Ordering::Relaxed);
-                            worker_skipped.fetch_add(1, Ordering::Relaxed);
-                            let _ = worker_tx.send(Internal::EntryUpdated {
-                                task_id,
-                                entry: updated_snapshot(
-                                    &entry,
-                                    EntryStatus::Skipped,
-                                    None,
-                                    None,
-                                    None,
-                                ),
-                            });
-                            continue;
-                        }
-                        ConflictDecision::RenameIncoming => {
-                            destination = free_name(&destination);
-                            if let Some(target) = entry.targets.first() {
+                        match decide(policy, source_meta, target_meta) {
+                            ConflictDecision::Write => {}
+                            ConflictDecision::Skip | ConflictDecision::Ask => {
+                                target_results.push(TargetResult {
+                                    target_id: target.target_id,
+                                    dest_path: destination,
+                                    status: EntryStatus::Skipped,
+                                    hash: None,
+                                    error: None,
+                                });
+                                continue;
+                            }
+                            ConflictDecision::RenameIncoming => {
+                                destination = free_name(&destination);
+                                mode = DestinationMode::NoReplace;
                                 let _ = worker_tx.send(Internal::EntryDestRenamed {
                                     task_id,
                                     entry_id: entry.id,
@@ -2015,123 +2180,187 @@ fn run_entries(
                                     dest_path: destination.clone(),
                                 });
                             }
-                        }
-                        ConflictDecision::RenameTargetThenWrite => {
-                            let renamed = free_name(&destination);
-                            if fs::rename(&destination, &renamed).is_err() {
-                                worker_current.store(-1, Ordering::Relaxed);
-                                worker_failed.fetch_add(1, Ordering::Relaxed);
-                                let _ = worker_tx.send(Internal::EntryUpdated {
-                                    task_id,
-                                    entry: updated_snapshot(
-                                        &entry,
-                                        EntryStatus::Error,
-                                        None,
-                                        None,
-                                        Some("could not rename the existing target".to_string()),
-                                    ),
-                                });
-                                continue;
-                            }
-                        }
-                    }
-                }
-                let result = copy_file(
-                    &entry.source_path,
-                    &destination,
-                    &worker_root,
-                    &options,
-                    &worker_control,
-                    &|| worker_skip.load(Ordering::Relaxed) == entry.id,
-                    |_| {},
-                );
-                worker_current.store(-1, Ordering::Relaxed);
-
-                match result {
-                    Ok(outcome) => {
-                        let mut status = EntryStatus::Copied;
-                        let mut target_hash = None;
-                        if options.verify_after_copy {
-                            match verify_file(
-                                &destination,
-                                &outcome.source_hash,
-                                options.algorithm,
-                                &worker_control.cancel,
-                            ) {
-                                Ok(true) => {
-                                    status = EntryStatus::Verified;
-                                    target_hash = Some(outcome.source_hash.clone());
-                                }
-                                Ok(false) => {
-                                    status = EntryStatus::Mismatch;
-                                    target_hash = hash_file(
-                                        &destination,
-                                        options.algorithm,
-                                        &worker_control.cancel,
-                                        |_| {},
-                                    )
-                                    .ok();
-                                }
-                                Err(error) => {
-                                    worker_failed.fetch_add(1, Ordering::Relaxed);
-                                    let _ = worker_tx.send(Internal::EntryUpdated {
-                                        task_id,
-                                        entry: updated_snapshot(
-                                            &entry,
-                                            EntryStatus::Error,
-                                            Some(outcome.source_hash),
-                                            None,
-                                            Some(error.to_string()),
+                            ConflictDecision::RenameTargetThenWrite => {
+                                let renamed = free_name(&destination);
+                                if fs::rename(&destination, &renamed).is_err() {
+                                    target_results.push(TargetResult {
+                                        target_id: target.target_id,
+                                        dest_path: destination,
+                                        status: EntryStatus::Error,
+                                        hash: None,
+                                        error: Some(
+                                            "could not rename the existing target".to_string(),
                                         ),
                                     });
                                     continue;
                                 }
                             }
                         }
-                        worker_bytes.fetch_add(outcome.bytes, Ordering::Relaxed);
-                        if matches!(status, EntryStatus::Copied | EntryStatus::Verified) {
-                            worker_done.fetch_add(1, Ordering::Relaxed);
-                        } else {
-                            worker_failed.fetch_add(1, Ordering::Relaxed);
-                        }
-                        let _ = worker_tx.send(Internal::EntryUpdated {
-                            task_id,
-                            entry: updated_snapshot(
-                                &entry,
+                    }
+                    let result = copy_file_with_mode(
+                        &entry.source_path,
+                        &destination,
+                        &target_root,
+                        &options,
+                        &worker_control,
+                        &|| worker_skip.load(Ordering::Relaxed) == entry.id,
+                        mode,
+                        |_| {},
+                    );
+                    match result {
+                        Ok(outcome) => {
+                            source_hash = Some(outcome.source_hash.clone());
+                            let mut status = EntryStatus::Copied;
+                            let mut target_hash = None;
+                            let mut error = None;
+                            if options.verify_after_copy {
+                                match verify_file(
+                                    &destination,
+                                    &outcome.source_hash,
+                                    options.algorithm,
+                                    &worker_control.cancel,
+                                ) {
+                                    Ok(true) => {
+                                        status = EntryStatus::Verified;
+                                        target_hash = Some(outcome.source_hash.clone());
+                                    }
+                                    Ok(false) => {
+                                        status = EntryStatus::Mismatch;
+                                        target_hash = hash_file(
+                                            &destination,
+                                            options.algorithm,
+                                            &worker_control.cancel,
+                                            |_| {},
+                                        )
+                                        .ok();
+                                        error = Some("hash mismatch".to_string());
+                                    }
+                                    Err(verify_error) => {
+                                        status = EntryStatus::Error;
+                                        error = Some(verify_error.to_string());
+                                    }
+                                }
+                            }
+                            target_results.push(TargetResult {
+                                target_id: target.target_id,
+                                dest_path: destination,
                                 status,
-                                Some(outcome.source_hash),
-                                target_hash,
-                                None,
-                            ),
-                        });
+                                hash: target_hash.or(Some(outcome.source_hash.clone())),
+                                error,
+                            });
+                        }
+                        Err(CopyError::Cancelled) => {
+                            cancelled_here = true;
+                            break;
+                        }
+                        Err(CopyError::Skipped) => {
+                            target_results.push(TargetResult {
+                                target_id: target.target_id,
+                                dest_path: destination,
+                                status: EntryStatus::Skipped,
+                                hash: None,
+                                error: None,
+                            });
+                        }
+                        Err(error) => {
+                            target_results.push(TargetResult {
+                                target_id: target.target_id,
+                                dest_path: destination,
+                                status: EntryStatus::Error,
+                                hash: None,
+                                error: Some(error.to_string()),
+                            });
+                        }
                     }
-                    Err(CopyError::Cancelled) => {
-                        let _ = worker_tx.send(Internal::EntryUpdated {
-                            task_id,
-                            entry: updated_snapshot(&entry, EntryStatus::Pending, None, None, None),
-                        });
-                        break;
+                }
+                worker_current.store(-1, Ordering::Relaxed);
+                if cancelled_here {
+                    let _ = worker_tx.send(Internal::EntryUpdated {
+                        task_id,
+                        entry: updated_snapshot(&entry, EntryStatus::Pending, None, None, None),
+                    });
+                    break;
+                }
+                let good = target_results
+                    .iter()
+                    .filter(|result| {
+                        matches!(result.status, EntryStatus::Copied | EntryStatus::Verified)
+                    })
+                    .count();
+                let bad = target_results
+                    .iter()
+                    .filter(|result| {
+                        matches!(result.status, EntryStatus::Error | EntryStatus::Mismatch)
+                    })
+                    .count();
+                let skipped = target_results
+                    .iter()
+                    .filter(|result| result.status == EntryStatus::Skipped)
+                    .count();
+                let status = if good == 0 && bad == 0 {
+                    EntryStatus::Skipped
+                } else if bad == 0 && skipped > 0 {
+                    EntryStatus::Partial
+                } else if bad == 0 {
+                    if target_results
+                        .iter()
+                        .all(|result| result.status == EntryStatus::Verified)
+                    {
+                        EntryStatus::Verified
+                    } else {
+                        EntryStatus::Copied
                     }
-                    Err(CopyError::Skipped) => {
-                        worker_skipped.fetch_add(1, Ordering::Relaxed);
-                        let _ = worker_tx.send(Internal::EntryUpdated {
-                            task_id,
-                            entry: updated_snapshot(&entry, EntryStatus::Skipped, None, None, None),
-                        });
+                } else if good > 0 {
+                    EntryStatus::Partial
+                } else {
+                    EntryStatus::Error
+                };
+                if status == EntryStatus::Partial || status == EntryStatus::Error {
+                    worker_failed.fetch_add(1, Ordering::Relaxed);
+                } else if status == EntryStatus::Skipped {
+                    worker_skipped.fetch_add(1, Ordering::Relaxed);
+                } else {
+                    worker_done.fetch_add(1, Ordering::Relaxed);
+                    if let Some(hash) = &source_hash {
+                        let _ = hash;
                     }
-                    Err(error) => {
-                        worker_failed.fetch_add(1, Ordering::Relaxed);
-                        let _ = worker_tx.send(Internal::EntryUpdated {
-                            task_id,
-                            entry: updated_snapshot(
-                                &entry,
-                                EntryStatus::Error,
-                                None,
-                                None,
-                                Some(error.to_string()),
-                            ),
-                        });
-                    }
+                }
+                let all_targets_ok = !target_results.is_empty()
+                    && target_results.iter().all(|result| {
+                        matches!(result.status, EntryStatus::Copied | EntryStatus::Verified)
+                    });
+                let first_error = target_results
+                    .iter()
+                    .find_map(|result| result.error.clone());
+                let snapshot = EntrySnapshot {
+                    id: entry.id,
+                    relative_path: entry.relative_path.clone(),
+                    kind: entry.kind,
+                    size: entry.size,
+                    status,
+                    source_hash: source_hash.clone(),
+                    target_hash: target_results.iter().find_map(|result| result.hash.clone()),
+                    error_message: first_error,
+                    targets: target_results
+                        .iter()
+                        .map(|result| TargetSnapshot {
+                            target_id: result.target_id,
+                            dest_path: result.dest_path.clone(),
+                            status: result.status,
+                            target_hash: result.hash.clone(),
+                            error_message: result.error.clone(),
+                        })
+                        .collect(),
+                };
+                let _ = worker_tx.send(Internal::EntryUpdated {
+                    task_id,
+                    entry: snapshot,
+                });
+                if status == EntryStatus::Verified || status == EntryStatus::Copied {
+                    let _ = worker_bytes.fetch_add(entry.size, Ordering::Relaxed);
+                }
+                if task.kind == TaskKind::Move && all_targets_ok {
+                    let _ = fs::remove_file(&entry.source_path);
                 }
                 let _ = worker_skip.compare_exchange(
                     entry.id,

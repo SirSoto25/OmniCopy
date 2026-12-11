@@ -9,7 +9,7 @@ with, endorsed by, or shipped with anything from Code Sector.
 
 ## Status
 
-**M4 — test mode, checksum files and CLI.** Copy one or more source trees into
+**M5 — multi-target, on-finish, favorites and tabs.** Copy one or more source trees into
 a queue that runs one task at a time, with:
 
 - a cancellable scan and live progress, speed, ETA and file counters;
@@ -34,10 +34,12 @@ a queue that runs one task at a time, with:
 - read-only test mode and target verification against stored hashes;
 - checksum files (`.md5`, `.sha1`, `.sha256`, `.blake3`, `.sfv`) that
   round-trip and validate;
-- a headless CLI with documented exit codes and `--json` output.
+- a headless CLI with documented exit codes and `--json` output;
+- atomic no-replace renames, multi-target copy/move with per-target state,
+  on-finish actions, favorites and the Target/Status/Log tabs.
 
-Device-loss auto-pause, move, compact mode and the remaining tabs are on the
-M5–M6 roadmap. The full 116-feature parity matrix is in
+Device-loss auto-pause, ignore lists, clone/rescan, compact-mode polish and the
+Explorer shell extension are on the M6–M7 roadmap. The full 116-feature parity matrix is in
 `replica/features.csv`.
 
 ## Run
@@ -76,7 +78,8 @@ virtualized range math. The manual acceptance checklist is
 [`docs/manual-test-m1.md`](docs/manual-test-m1.md),
 [`docs/manual-test-m2.md`](docs/manual-test-m2.md),
 [`docs/manual-test-m3.md`](docs/manual-test-m3.md) and
-[`docs/manual-test-m4.md`](docs/manual-test-m4.md).
+[`docs/manual-test-m4.md`](docs/manual-test-m4.md) and
+[`docs/manual-test-m5.md`](docs/manual-test-m5.md).
 
 ## How it works
 
@@ -93,11 +96,11 @@ virtualized range math. The manual acceptance checklist is
 
 ## Roadmap
 
-- **M0–M4 done:** workspace, CI, store, scanner, threaded engine, iced shell,
+- **M0–M5 done:** workspace, CI, store, scanner, threaded engine, iced shell,
   copy/verify, queue, history, restart resume, preferences, instance lock,
-  conflicts, retry, reports, test mode, checksum files, CLI.
-- **M5:** target/status/log tabs, compact mode, favorites, on-finish actions.
-- **M6:** packaging and the first public release.
+  conflicts, retry, reports, test mode, checksum files, CLI, multi-target,
+  on-finish, favorites, Target/Status/Log tabs.
+- **M6:** compact mode polish, packaging and the first public release.
 - **M7:** Windows shell integration, VSS/ADS/ACL, tray. LocalSend is explicitly
   out of scope.
 

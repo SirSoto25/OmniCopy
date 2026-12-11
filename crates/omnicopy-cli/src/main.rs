@@ -218,6 +218,12 @@ fn event_json(event: &EngineEvent) -> serde_json::Value {
         EngineEvent::PreferencesChanged { .. } => {
             serde_json::json!({ "event": "PreferencesChanged" })
         }
+        EngineEvent::Targets { favorites, recents } => {
+            serde_json::json!({ "event": "Targets", "favorites": favorites, "recents": recents })
+        }
+        EngineEvent::QueueIdle { idle } => {
+            serde_json::json!({ "event": "QueueIdle", "idle": idle })
+        }
         EngineEvent::LogLine { task_id, line } => serde_json::json!({
             "event": "LogLine", "task_id": task_id, "line": line
         }),

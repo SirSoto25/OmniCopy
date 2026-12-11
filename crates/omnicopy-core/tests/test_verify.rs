@@ -127,3 +127,48 @@ fn verify_detects_a_corrupted_target() {
     let store = Store::open(&db).unwrap();
     assert_eq!(store.task(id).unwrap().state, TaskState::Done);
 }
+
+#[test]
+fn verify_checks_every_target() {
+    let dir = tempdir().unwrap();
+    let src = dir.path().join("src");
+    let a = dir.path().join("a");
+    let b = dir.path().join("b");
+    fs::create_dir_all(&src).unwrap();
+    fs::write(src.join("x.txt"), b"abc").unwrap();
+    let db = dir.path().join("db.sqlite");
+    let engine = spawn(Store::open(&db).unwrap(), Arc::new(SystemPlatform)).unwrap();
+    let id = engine
+        .create_task(NewTask {
+            kind: TaskKind::Copy,
+            sources: vec![src],
+            targets: vec![a.clone(), b.clone()],
+            options: CopyOptions::default(),
+            path_mode: PathMode::AppendName,
+        })
+        .unwrap();
+    assert_eq!(
+        engine.wait_for_task_outcome(id, Duration::from_secs(10)),
+        Some(TaskOutcome::Success)
+    );
+    fs::write(b.join("src/x.txt"), b"abd").unwrap();
+    engine.verify(id).unwrap();
+    let mut mismatched = false;
+    while let Some(event) = engine.next_event(Duration::from_secs(5)) {
+        match event {
+            EngineEvent::EntryUpdated { entry, .. } => {
+                if entry.status == EntryStatus::Mismatch
+                    || entry
+                        .targets
+                        .iter()
+                        .any(|target| target.status == EntryStatus::Mismatch)
+                {
+                    mismatched = true;
+                }
+            }
+            EngineEvent::TaskFinished { .. } => break,
+            other => eprintln!("event: {other:?}"),
+        }
+    }
+    assert!(mismatched, "the corrupted second target was not detected");
+}

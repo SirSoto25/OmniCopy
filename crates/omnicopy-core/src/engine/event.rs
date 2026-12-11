@@ -35,6 +35,13 @@ pub enum EngineEvent {
     PreferencesChanged {
         preferences: Preferences,
     },
+    QueueIdle {
+        idle: bool,
+    },
+    Targets {
+        favorites: Vec<PathBuf>,
+        recents: Vec<PathBuf>,
+    },
     TaskCreated {
         task_id: TaskId,
         state: TaskState,
@@ -82,6 +89,15 @@ pub enum EngineEvent {
 }
 
 #[derive(Debug, Clone)]
+pub struct TargetSnapshot {
+    pub target_id: crate::model::TargetId,
+    pub dest_path: PathBuf,
+    pub status: EntryStatus,
+    pub target_hash: Option<String>,
+    pub error_message: Option<String>,
+}
+
+#[derive(Debug, Clone)]
 pub struct EntrySnapshot {
     pub id: EntryId,
     pub relative_path: PathBuf,
@@ -91,6 +107,7 @@ pub struct EntrySnapshot {
     pub source_hash: Option<String>,
     pub target_hash: Option<String>,
     pub error_message: Option<String>,
+    pub targets: Vec<TargetSnapshot>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

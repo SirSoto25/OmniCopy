@@ -8,8 +8,8 @@ use omnicopy_core::engine::{
     ConflictFile, EngineEvent, EngineHandle, EntrySnapshot, TaskOutcome, TaskSummary, spawn,
 };
 use omnicopy_core::model::{
-    ConflictPolicy, EntryId, EntryKind, EntryStatus, HashAlgorithm, NewTask, PathMode, Preferences,
-    TaskId, TaskKind, TaskState, Totals,
+    ConflictPolicy, EntryId, EntryKind, EntryStatus, HashAlgorithm, NewTask, OnFinish, PathMode,
+    Preferences, TaskId, TaskKind, TaskState, Totals,
 };
 use omnicopy_core::platform::SystemPlatform;
 use omnicopy_core::report::ReportFormat;
@@ -23,6 +23,7 @@ pub struct App {
     _instance: Option<InstanceLock>,
     pub state: AppState,
     fatal: Option<String>,
+    finish_acted: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -45,6 +46,10 @@ pub enum Message {
     CycleHash,
     CycleHistory,
     CycleConflict,
+    CycleOnFinish,
+    UseTarget(PathBuf),
+    AddFavorite(PathBuf),
+    RemoveFavorite(PathBuf),
     ResolveConflict {
         policy: ConflictPolicy,
         apply_to_all: bool,
@@ -92,6 +97,10 @@ pub struct AppState {
     pub preferences_draft: Preferences,
     pub conflict: Option<ConflictView>,
     pub test_mode: bool,
+    pub favorites: Vec<PathBuf>,
+    pub recents: Vec<PathBuf>,
+    pub last_outcome: Option<TaskOutcome>,
+    pub queue_idle: bool,
 }
 
 impl Default for AppState {
@@ -111,6 +120,10 @@ impl Default for AppState {
             preferences_draft: Preferences::default(),
             conflict: None,
             test_mode: false,
+            queue_idle: false,
+            favorites: Vec::new(),
+            recents: Vec::new(),
+            last_outcome: None,
         }
     }
 }
@@ -167,6 +180,7 @@ pub struct TaskView {
     pub files_skipped: u32,
     pub files_failed: u32,
     pub totals: Totals,
+    pub speed_history: std::collections::VecDeque<f64>,
 }
 
 impl Default for TaskView {
@@ -186,6 +200,7 @@ impl Default for TaskView {
             files_skipped: 0,
             files_failed: 0,
             totals: Totals::default(),
+            speed_history: std::collections::VecDeque::with_capacity(120),
         }
     }
 }
@@ -225,6 +240,29 @@ pub struct ConflictView {
     pub entry_id: EntryId,
     pub incoming: ConflictFile,
     pub existing: ConflictFile,
+}
+
+pub fn next_on_finish(current: OnFinish) -> OnFinish {
+    match current {
+        OnFinish::KeepOpen => OnFinish::CloseApp,
+        OnFinish::CloseApp => OnFinish::Shutdown,
+        OnFinish::Shutdown => OnFinish::Sleep,
+        OnFinish::Sleep => OnFinish::Hibernate,
+        OnFinish::Hibernate => OnFinish::KeepOpen,
+    }
+}
+
+pub fn should_finish(state: &AppState) -> Option<OnFinish> {
+    if state.preferences.on_finish == OnFinish::KeepOpen {
+        return None;
+    }
+    if !state.queue_idle {
+        return None;
+    }
+    if state.last_outcome != Some(TaskOutcome::Success) {
+        return None;
+    }
+    Some(state.preferences.on_finish)
 }
 
 impl AppState {
@@ -340,6 +378,10 @@ impl AppState {
                     task.files_failed = files_failed;
                     task.speed_bps = speed_bps;
                     task.eta_secs = eta_secs;
+                    if task.speed_history.len() >= 120 {
+                        task.speed_history.pop_front();
+                    }
+                    task.speed_history.push_back(speed_bps);
                     task.progress = if bytes_total > 0 {
                         (bytes_done as f32 / bytes_total as f32).clamp(0.0, 1.0)
                     } else {
@@ -369,6 +411,13 @@ impl AppState {
                 {
                     task.totals = summary.totals;
                 }
+            }
+            EngineEvent::Targets { favorites, recents } => {
+                self.favorites = favorites;
+                self.recents = recents;
+            }
+            EngineEvent::QueueIdle { idle } => {
+                self.queue_idle = idle;
             }
             EngineEvent::PreferencesChanged { preferences } => {
                 self.verify_after_copy = preferences.verify_after_copy;
@@ -406,6 +455,7 @@ impl AppState {
                         self.error = Some("Completed with errors".to_string());
                     }
                 }
+                self.last_outcome = Some(outcome);
                 if let Some(summary) = self.tasks.iter_mut().find(|task| task.id == task_id) {
                     summary.state = new_state;
                 }
@@ -435,11 +485,13 @@ impl App {
             Ok((engine, instance)) => {
                 let _ = engine.recover();
                 let _ = engine.load_preferences();
+                let _ = engine.load_targets();
                 Self {
                     engine: Some(engine),
                     _instance: Some(instance),
                     state: initial_state(),
                     fatal: None,
+                    finish_acted: false,
                 }
             }
             Err(error) => Self {
@@ -447,11 +499,24 @@ impl App {
                 _instance: None,
                 state: initial_state(),
                 fatal: Some(error),
+                finish_acted: false,
             },
         }
     }
 
     pub fn update(state: &mut Self, message: Message) -> Task<Message> {
+        if message_is_poll(&message)
+            && !state.finish_acted
+            && let Some(action) = should_finish(&state.state)
+        {
+            state.finish_acted = true;
+            if let Err(error) = crate::power::run(action) {
+                state.state.error = Some(error);
+                state.finish_acted = false;
+                return Task::none();
+            }
+            return iced::exit();
+        }
         match message {
             Message::Poll => {
                 if let Some(engine) = &state.engine {
@@ -515,6 +580,34 @@ impl App {
             Message::CycleHistory => {
                 state.state.preferences_draft.history_days =
                     next_history(state.state.preferences_draft.history_days);
+            }
+            Message::UseTarget(path) => {
+                state.state.target = Some(path);
+            }
+            Message::AddFavorite(path) => {
+                state.state.favorites.push(path.clone());
+                if let Some(engine) = &state.engine {
+                    let _ = engine.add_favorite(path);
+                }
+                state.state.target = None;
+            }
+            Message::RemoveFavorite(path) => {
+                if let Some(engine) = &state.engine {
+                    let _ = engine.remove_favorite(path);
+                }
+            }
+            Message::CycleOnFinish => {
+                state.state.preferences_draft.on_finish = match state.state.preferences.on_finish {
+                    OnFinish::KeepOpen => OnFinish::CloseApp,
+                    OnFinish::CloseApp => OnFinish::Shutdown,
+                    OnFinish::Shutdown => OnFinish::Sleep,
+                    OnFinish::Sleep => OnFinish::Hibernate,
+                    OnFinish::Hibernate => OnFinish::KeepOpen,
+                };
+                state.state.preferences.on_finish = state.state.preferences_draft.on_finish;
+                if let Some(engine) = &state.engine {
+                    let _ = engine.set_preferences(state.state.preferences.clone());
+                }
             }
             Message::CycleConflict => {
                 state.state.preferences_draft.collision_policy =
@@ -686,7 +779,9 @@ impl App {
             .height(Length::Fill)
             .into(),
             Tab::Options => options_view(&state.state),
-            _ => container(text("This tab lands in M2")).padding(24).into(),
+            Tab::Target => crate::views::target_tab::view(&state.state),
+            Tab::Status => status_view(&state.state),
+            Tab::Log => log_view(&state.state),
         };
         let main = column![tabs(), content]
             .spacing(12)
@@ -742,6 +837,10 @@ fn initial_state() -> AppState {
     state
 }
 
+fn message_is_poll(message: &Message) -> bool {
+    matches!(message, Message::Poll)
+}
+
 async fn read_clipboard() -> String {
     String::new()
 }
@@ -792,6 +891,13 @@ fn open_engine() -> Result<(EngineHandle, InstanceLock), String> {
 }
 
 fn toolbar(state: &AppState) -> Element<'_, Message> {
+    let on_finish_label = match state.preferences_draft.on_finish {
+        OnFinish::KeepOpen => "On finish: keep open",
+        OnFinish::CloseApp => "On finish: close app",
+        OnFinish::Shutdown => "On finish: shutdown",
+        OnFinish::Sleep => "On finish: sleep",
+        OnFinish::Hibernate => "On finish: hibernate",
+    };
     let status = match &state.task {
         Some(task) => format!(
             "{}  {:.1}%  {}",
@@ -809,6 +915,7 @@ fn toolbar(state: &AppState) -> Element<'_, Message> {
             button("Start").on_press(Message::Start),
             button("Test").on_press(Message::TestSources),
             button("Verify").on_press(Message::VerifyTask),
+            button(text(on_finish_label)).on_press(Message::CycleOnFinish),
             button(if state.preferences_draft.verify_after_copy {
                 "Verify: on"
             } else {
@@ -905,8 +1012,8 @@ fn tabs() -> Element<'static, Message> {
         button(text("File List")).on_press(Message::Tab(Tab::FileList)),
         button(text("Target")),
         button(text("Options")).on_press(Message::Tab(Tab::Options)),
-        button(text("Status")),
-        button(text("Log")),
+        button(text("Status")).on_press(Message::Tab(Tab::Status)),
+        button(text("Log")).on_press(Message::Tab(Tab::Log)),
     ]
     .spacing(6)
     .into()
@@ -1162,6 +1269,43 @@ fn history_label(days: u32) -> String {
     }
 }
 
+fn status_view(state: &AppState) -> Element<'_, Message> {
+    let Some(task) = &state.task else {
+        return container(text("No task selected")).padding(24).into();
+    };
+    let mut content = column![text("Status").size(16)].spacing(6);
+    for (label, value) in crate::views::status_tab::status_lines(task) {
+        content =
+            content.push(row![text(label).width(120).size(12), text(value).size(12)].spacing(8));
+    }
+    container(content).padding(16).into()
+}
+
+fn log_view(state: &AppState) -> Element<'_, Message> {
+    let Some(task) = &state.task else {
+        return container(text("No task selected")).padding(24).into();
+    };
+    let samples: Vec<u64> = task
+        .speed_history
+        .iter()
+        .map(|speed| *speed as u64)
+        .collect();
+    let graph = crate::views::log_tab::log_lines(&samples, 1);
+    column![
+        text("Log").size(16),
+        text(graph.first().cloned().unwrap_or_default()).size(20),
+        text(format!(
+            "{} files · {}",
+            task.files.len(),
+            state.error.clone().unwrap_or_default()
+        ))
+        .size(12),
+    ]
+    .spacing(8)
+    .padding(16)
+    .into()
+}
+
 fn state_label(state: TaskState) -> &'static str {
     match state {
         TaskState::Queued => "Queued",
@@ -1189,6 +1333,7 @@ mod tests {
             _instance: None,
             state: AppState::default(),
             fatal: None,
+            finish_acted: false,
         }
     }
 

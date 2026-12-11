@@ -106,6 +106,7 @@ fn preferences_are_loaded_and_saved() {
             algorithm: HashAlgorithm::Blake3,
             history_days: 1,
             collision_policy: ConflictPolicy::Skip,
+            on_finish: OnFinish::KeepOpen,
         })
         .unwrap();
     let mut saved = None;

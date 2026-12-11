@@ -296,6 +296,17 @@ pub struct Totals {
     pub bytes: u64,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OnFinish {
+    #[default]
+    KeepOpen,
+    CloseApp,
+    Shutdown,
+    Sleep,
+    Hibernate,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Preferences {
     pub verify_after_copy: bool,
@@ -304,6 +315,8 @@ pub struct Preferences {
     pub history_days: u32,
     #[serde(default = "default_ask_policy")]
     pub collision_policy: ConflictPolicy,
+    #[serde(default)]
+    pub on_finish: OnFinish,
 }
 
 impl Default for Preferences {
@@ -314,6 +327,7 @@ impl Default for Preferences {
             algorithm: HashAlgorithm::Sha256,
             history_days: 7,
             collision_policy: ConflictPolicy::Ask,
+            on_finish: OnFinish::KeepOpen,
         }
     }
 }
