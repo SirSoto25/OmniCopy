@@ -6,7 +6,6 @@ use omnicopy_core::model::{
 use omnicopy_core::platform::SystemPlatform;
 use omnicopy_core::store::Store;
 use std::path::PathBuf;
-use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -239,7 +238,7 @@ fn event_json(event: &EngineEvent) -> serde_json::Value {
     }
 }
 
-fn run_task(engine: &EngineHandle, task_id: i64, cli: &Cli) -> u8 {
+fn run_task(engine: &EngineHandle, task_id: i64, cli: &Cli) -> i32 {
     let fallback = policy(cli);
     loop {
         let Some(event) = engine.next_event(Duration::from_secs(3600)) else {
@@ -280,17 +279,24 @@ fn run_task(engine: &EngineHandle, task_id: i64, cli: &Cli) -> u8 {
     }
 }
 
-fn main() -> ExitCode {
+fn run_cli() -> i32 {
     let cli = match Cli::try_parse() {
         Ok(cli) => cli,
+        Err(error)
+            if error.kind() == clap::error::ErrorKind::DisplayVersion
+                || error.kind() == clap::error::ErrorKind::DisplayHelp =>
+        {
+            print!("{error}");
+            return 0;
+        }
         Err(error) => {
             eprintln!("{error}");
-            return ExitCode::from(1);
+            return 1;
         }
     };
     if let Err(error) = validate(&cli) {
         eprintln!("{error}");
-        return ExitCode::from(1);
+        return 1;
     }
     let data_dir = match data_dir(&cli) {
         Some(dir) => dir,
@@ -298,30 +304,30 @@ fn main() -> ExitCode {
             Some(dirs) => dirs.data_dir().to_path_buf(),
             None => {
                 eprintln!("no data directory available");
-                return ExitCode::from(1);
+                return 1;
             }
         },
     };
     if let Err(error) = std::fs::create_dir_all(&data_dir) {
         eprintln!("cannot create {}: {error}", data_dir.display());
-        return ExitCode::from(1);
+        return 1;
     }
     let store = match Store::open(&data_dir.join("omnicopy.db")) {
         Ok(store) => store,
         Err(omnicopy_core::store::StoreError::Locked) => {
             eprintln!("another OmniCopy instance is using {}", data_dir.display());
-            return ExitCode::from(4);
+            return 4;
         }
         Err(error) => {
             eprintln!("cannot open the database: {error}");
-            return ExitCode::from(1);
+            return 1;
         }
     };
     let engine = match spawn(store, Arc::new(SystemPlatform)) {
         Ok(engine) => engine,
         Err(error) => {
             eprintln!("cannot start the engine: {error}");
-            return ExitCode::from(1);
+            return 1;
         }
     };
     let _ = engine.recover();
@@ -337,7 +343,7 @@ fn main() -> ExitCode {
                 )
             } else {
                 eprintln!("copy needs a target");
-                return ExitCode::from(1);
+                return 1;
             };
             let task = NewTask {
                 kind: TaskKind::Copy,
@@ -347,22 +353,22 @@ fn main() -> ExitCode {
                 path_mode: PathMode::AppendName,
             };
             match engine.create_task(task) {
-                Ok(id) => ExitCode::from(run_task(&engine, id, &cli)),
+                Ok(id) => run_task(&engine, id, &cli),
                 Err(error) => {
                     eprintln!("{error}");
-                    ExitCode::from(1)
+                    1
                 }
             }
         }
         Command::Move { .. } => {
             eprintln!("move is not supported in this build");
-            ExitCode::from(1)
+            1
         }
         Command::Test { sources, .. } => match engine.test(sources.clone()) {
-            Ok(id) => ExitCode::from(run_task(&engine, id, &cli)),
+            Ok(id) => run_task(&engine, id, &cli),
             Err(error) => {
                 eprintln!("{error}");
-                ExitCode::from(1)
+                1
             }
         },
         Command::Verify {
@@ -396,11 +402,11 @@ fn main() -> ExitCode {
                             verdict.checked, verdict.mismatched, verdict.missing
                         );
                     }
-                    ExitCode::from(if verdict.failed() { 2 } else { 0 })
+                    if verdict.failed() { 2 } else { 0 }
                 }
                 Err(error) => {
                     eprintln!("{error}");
-                    ExitCode::from(1)
+                    1
                 }
             }
         }
@@ -416,12 +422,12 @@ fn main() -> ExitCode {
                 Ok(id) => id,
                 Err(error) => {
                     eprintln!("{error}");
-                    return ExitCode::from(1);
+                    return 1;
                 }
             };
             let scanned = run_task(&engine, id, &cli);
             if scanned > 2 {
-                return ExitCode::from(scanned);
+                return scanned;
             }
             let algorithm = cli
                 .hash
@@ -447,7 +453,12 @@ fn main() -> ExitCode {
             if !cli.json {
                 eprintln!("checksums written to {}", out.display());
             }
-            ExitCode::from(exit)
+            exit
         }
     }
+}
+
+fn main() {
+    // Explicit exit with the documented code.
+    std::process::exit(run_cli());
 }

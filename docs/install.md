@@ -16,9 +16,15 @@ To add a launcher for the current user:
 ```bash
 mkdir -p ~/.local/bin ~/.local/share/applications ~/.local/share/icons/hicolor/scalable/apps
 cp bin/* ~/.local/bin/
-cp share/applications/omnicopy.desktop ~/.local/share/applications/
+sed "s|^Exec=omnicopy-gui|Exec=$HOME/.local/bin/omnicopy-gui|" \
+  share/applications/omnicopy.desktop > ~/.local/share/applications/omnicopy.desktop
 cp share/icons/hicolor/scalable/apps/omnicopy.svg ~/.local/share/icons/hicolor/scalable/apps/
 ```
+
+The `sed` step is the important one: desktop launchers often run with a
+restricted `PATH` that does not include `~/.local/bin`, so the launcher must
+point at the absolute path of the GUI binary. If the launcher says
+"program not found" (`omnicopy-gui`), that is the cause.
 
 The GUI needs X11 or Wayland and a GPU with a working driver. The CLI runs
 headless.

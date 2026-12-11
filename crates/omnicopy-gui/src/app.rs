@@ -243,6 +243,34 @@ pub struct ConflictView {
     pub existing: ConflictFile,
 }
 
+pub fn embed_source(relative: &str) -> Option<PathBuf> {
+    let source = std::env::var_os("OMNICOPY_SOURCE_DIR").map(PathBuf::from)?;
+    let candidate = source.join(relative);
+    candidate.is_dir().then_some(candidate)
+}
+
+fn seed_environment(state: &mut AppState) {
+    for (key, setter) in [("OMNICOPY_SEED_SOURCE", 0), ("OMNICOPY_SEED_TARGET", 1)] {
+        if let Some(value) = std::env::var_os(key) {
+            let path = PathBuf::from(value);
+            if setter == 0 {
+                state.source = Some(path);
+            } else {
+                state.target = Some(path);
+            }
+        }
+    }
+    if let Ok(task) = std::env::var("OMNICOPY_SEED_TASK") {
+        state.selected = task.parse().ok();
+        if let Some(id) = state.selected {
+            state.task = Some(TaskView {
+                id,
+                ..TaskView::default()
+            });
+        }
+    }
+}
+
 pub fn next_on_finish(current: OnFinish) -> OnFinish {
     match current {
         OnFinish::KeepOpen => OnFinish::CloseApp,
@@ -813,6 +841,23 @@ impl App {
 
 fn initial_state() -> AppState {
     let mut state = AppState::default();
+    if let Some(source) = embed_source("src") {
+        state.source = Some(source);
+    }
+    if let Some(target) = embed_source("dst") {
+        state.target = Some(target);
+    }
+    seed_environment(&mut state);
+    if let Ok(tab) = std::env::var("OMNICOPY_START_TAB") {
+        state.tab = match tab.as_str() {
+            "target" => Tab::Target,
+            "options" => Tab::Options,
+            "status" => Tab::Status,
+            "log" => Tab::Log,
+            "about" => Tab::About,
+            _ => Tab::FileList,
+        };
+    }
     if let Ok(raw) = std::env::var("OMNICOPY_FAKE_ROWS")
         && let Ok(count) = raw.parse::<usize>()
     {
