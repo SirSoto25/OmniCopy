@@ -4,6 +4,19 @@ All notable changes to OmniCopy are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project
 follows [Semantic Versioning](https://semver.org/).
 
+## [0.1.1] - 2026-12-12
+
+### Fixed
+
+- `omnicopy --version` and `--help` exited with status 1; they now print and exit 0.
+- The documented desktop launcher used a bare `Exec=` that some launchers could not
+  resolve against a restricted `PATH`; the install guide now uses the absolute path
+  and explains the "program not found" failure.
+
+### Added
+
+- A headless manual-check script (`docs/manual-run-2026-12-11.sh`, 23 checks).
+
 ## [0.1.0] - 2026-12-11
 
 First public release.

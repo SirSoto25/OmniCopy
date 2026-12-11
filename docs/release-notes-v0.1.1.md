@@ -1,4 +1,4 @@
-# OmniCopy v0.1.0
+# OmniCopy v0.1.1
 
 First public release: fast, verifiable file copy for Linux and Windows.
 
@@ -17,10 +17,10 @@ First public release: fast, verifiable file copy for Linux and Windows.
 
 ## Install
 
-**Linux:** download `omnicopy-0.1.0-x86_64-unknown-linux-gnu.tar.gz`, extract,
+**Linux:** download `omnicopy-0.1.1-x86_64-unknown-linux-gnu.tar.gz`, extract,
 and run `bin/omnicopy-gui`.
 
-**Windows:** download `omnicopy-0.1.0-x86_64-pc-windows-msvc.zip`, extract, and
+**Windows:** download `omnicopy-0.1.1-x86_64-pc-windows-msvc.zip`, extract, and
 run `omnicopy-gui.exe`. No admin rights are required.
 
 See `docs/install.md` for the desktop entry and PATH setup.
