@@ -11,7 +11,8 @@ skip() { echo "SKIP  $1  [$2]"; SKIP=$((SKIP+1)); }
 check() { if eval "$2"; then ok "$1"; else bad "$1" "$3"; fi; }
 
 echo "== install =="
-check "CLI reports v0.1.0 with exit 0" 'out=$($BIN --version); rc=$?; [[ "$out" == "omnicopy 0.1.0" && $rc -eq 0 ]]' 'version mismatch or bad exit'
+EXPECTED_VERSION=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+check "CLI reports the package version with exit 0" 'out=$($BIN --version); rc=$?; [[ "$out" == "omnicopy $EXPECTED_VERSION" && $rc -eq 0 ]]' 'version mismatch or bad exit'
 check "CLI help exits 0" '$BIN --help >/dev/null; [[ $? -eq 0 ]]' 'help exit'
 check "GUI binary exists and is executable" '[[ -x "$GUI" ]]' 'missing'
 check "desktop entry parses" '[[ -f ~/.local/share/applications/omnicopy.desktop ]] && grep -q "^Exec=" ~/.local/share/applications/omnicopy.desktop' 'launcher missing'
