@@ -2,6 +2,7 @@
 Name=OmniCopy
 Comment=Fast, verifiable file copy
 Exec=omnicopy-gui
+TryExec=omnicopy-gui
 Icon=omnicopy
 Terminal=false
 Type=Application

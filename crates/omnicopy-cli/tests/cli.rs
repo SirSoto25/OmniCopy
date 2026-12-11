@@ -248,3 +248,50 @@ fn missing_target_exits_one() {
     let out = Command::new(bin()).args(["copy", "/tmp"]).output().unwrap();
     assert_eq!(out.status.code(), Some(1));
 }
+
+#[test]
+fn version_reports_success() {
+    let out = Command::new(bin()).arg("--version").output().unwrap();
+    assert_eq!(out.status.code(), Some(0));
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(stdout.contains(env!("CARGO_PKG_VERSION")), "{stdout}");
+}
+
+#[test]
+fn gui_launcher_uses_an_absolute_lookup() {
+    let desktop = std::fs::read_to_string(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../omnicopy-gui/res/omnicopy.desktop"
+    ))
+    .unwrap();
+    assert!(desktop.contains("Exec=omnicopy-gui"));
+    assert!(desktop.contains("TryExec=omnicopy-gui"));
+    assert!(!desktop.contains("Exec=/"));
+}
+
+#[test]
+fn version_exit_code_is_zero_through_a_pipe() {
+    use std::io::Read;
+    use std::process::{Command, Stdio};
+    let mut child = Command::new(bin())
+        .arg("--version")
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut text = String::new();
+    child
+        .stdout
+        .as_mut()
+        .unwrap()
+        .read_to_string(&mut text)
+        .unwrap();
+    let status = child.wait().unwrap();
+    assert_eq!(status.code(), Some(0));
+    assert!(text.contains(env!("CARGO_PKG_VERSION")));
+}
+
+#[test]
+fn help_exit_code_is_zero() {
+    let out = Command::new(bin()).arg("--help").output().unwrap();
+    assert_eq!(out.status.code(), Some(0));
+}
