@@ -4,6 +4,14 @@ All notable changes to OmniCopy are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project
 follows [Semantic Versioning](https://semver.org/).
 
+## [0.1.3] - 2026-12-21
+
+### Changed
+
+- Removed duplicate Verify and Start controls from the top bar and operation
+  panel; the single Verify after copy checkbox and Start button live in the
+  New transfer card.
+
 ## [0.1.2] - 2026-12-21
 
 ### Added

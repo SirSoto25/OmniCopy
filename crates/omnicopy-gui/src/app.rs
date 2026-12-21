@@ -1165,11 +1165,6 @@ fn top_bar(state: &AppState, p: theme::Palette) -> Element<'_, Message> {
         OnFinish::Sleep => "Sleep",
         OnFinish::Hibernate => "Hibernate",
     };
-    let start_label = if state.operation == TaskKind::Move {
-        "Start move"
-    } else {
-        "Start copy"
-    };
     let brand = row![
         container(text("◆").size(15).color(p.accent)).padding([4, 7]),
         text("OmniCopy")
@@ -1203,19 +1198,6 @@ fn top_bar(state: &AppState, p: theme::Palette) -> Element<'_, Message> {
         button(text(format!("On finish: {on_finish}")).size(12))
             .style(theme::button_ghost(p))
             .on_press(Message::CycleOnFinish),
-        button(
-            text(if state.preferences_draft.verify_after_copy {
-                "Verify: on"
-            } else {
-                "Verify: off"
-            })
-            .size(12)
-        )
-        .style(theme::button_ghost(p))
-        .on_press(Message::ToggleVerify),
-        button(text(start_label).size(13).font(theme::semibold()))
-            .style(theme::button_primary(p))
-            .on_press(Message::Start),
     ]
     .spacing(8)
     .align_y(Alignment::Center);
@@ -1602,14 +1584,6 @@ fn operation_panel(state: &AppState, p: theme::Palette) -> Element<'_, Message> 
                 .style(theme::button_danger(p))
                 .on_press_maybe(control.can_stop().then_some(Message::Stop)),
             space().width(Length::Fill),
-            row![
-                checkbox(state.preferences_draft.verify_after_copy)
-                    .on_toggle(|_| Message::ToggleVerify)
-                    .style(theme::checkbox(p)),
-                text("Verify").size(11).color(p.muted),
-            ]
-            .spacing(6)
-            .align_y(Alignment::Center),
             row![
                 checkbox(false).style(theme::checkbox(p)),
                 text("Unattended").size(11).color(p.muted),
