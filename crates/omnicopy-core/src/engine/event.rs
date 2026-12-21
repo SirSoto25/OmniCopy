@@ -77,6 +77,7 @@ pub enum EngineEvent {
         files_failed: u32,
         speed_bps: f64,
         eta_secs: Option<u64>,
+        workers: Vec<WorkerProgress>,
     },
     LogLine {
         task_id: TaskId,
@@ -86,6 +87,15 @@ pub enum EngineEvent {
         task_id: TaskId,
         outcome: TaskOutcome,
     },
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct WorkerProgress {
+    pub worker: usize,
+    pub entry_id: Option<EntryId>,
+    pub bytes_done: u64,
+    pub bytes_total: u64,
+    pub speed_bps: f64,
 }
 
 #[derive(Debug, Clone)]

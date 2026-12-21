@@ -369,3 +369,59 @@ fn progress_reports_speed_and_eta() {
     }
     assert!(saw_speed);
 }
+
+#[test]
+fn progress_reports_per_worker_file_and_speed() {
+    let dir = tempdir().unwrap();
+    let src = dir.path().join("src");
+    let dst = dir.path().join("dst");
+    fs::create_dir_all(&src).unwrap();
+    for index in 0..4 {
+        fs::write(src.join(format!("{index}.bin")), vec![0u8; 256 * 1024]).unwrap();
+    }
+    let options = CopyOptions {
+        threads: 2,
+        chunk_bytes: 1,
+        verify_after_copy: false,
+        ..CopyOptions::default()
+    };
+    let task = NewTask {
+        kind: TaskKind::Copy,
+        sources: vec![src],
+        targets: vec![dst],
+        options,
+        path_mode: PathMode::AppendName,
+    };
+    let store = Store::open_in_memory().unwrap();
+    let engine = spawn(store, Arc::new(SystemPlatform)).unwrap();
+    engine.create_task(task).unwrap();
+
+    let mut saw_active_worker = false;
+    let mut saw_worker_speed = false;
+    let mut worker_slots = 0;
+    loop {
+        match engine.next_event(Duration::from_secs(20)).unwrap() {
+            EngineEvent::TaskCreated { task_id, .. } => engine.start(task_id).unwrap(),
+            EngineEvent::Progress { workers, .. } => {
+                worker_slots = worker_slots.max(workers.len());
+                for worker in workers {
+                    if worker.entry_id.is_some() {
+                        saw_active_worker = true;
+                        assert!(worker.bytes_total > 0);
+                    }
+                    if worker.speed_bps > 0.0 {
+                        saw_worker_speed = true;
+                    }
+                }
+            }
+            EngineEvent::TaskFinished { outcome, .. } => {
+                assert_eq!(outcome, TaskOutcome::Success);
+                break;
+            }
+            _ => {}
+        }
+    }
+    assert_eq!(worker_slots, 2);
+    assert!(saw_active_worker);
+    assert!(saw_worker_speed);
+}

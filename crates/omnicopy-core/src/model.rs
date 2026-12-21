@@ -307,6 +307,15 @@ pub enum OnFinish {
     Hibernate,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UiTheme {
+    #[default]
+    System,
+    Light,
+    Dark,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Preferences {
     pub verify_after_copy: bool,
@@ -317,6 +326,8 @@ pub struct Preferences {
     pub collision_policy: ConflictPolicy,
     #[serde(default)]
     pub on_finish: OnFinish,
+    #[serde(default)]
+    pub ui_theme: UiTheme,
 }
 
 impl Default for Preferences {
@@ -328,6 +339,7 @@ impl Default for Preferences {
             history_days: 7,
             collision_policy: ConflictPolicy::Ask,
             on_finish: OnFinish::KeepOpen,
+            ui_theme: UiTheme::System,
         }
     }
 }

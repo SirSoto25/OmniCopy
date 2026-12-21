@@ -107,6 +107,7 @@ fn preferences_are_loaded_and_saved() {
             history_days: 1,
             collision_policy: ConflictPolicy::Skip,
             on_finish: OnFinish::KeepOpen,
+            ui_theme: UiTheme::System,
         })
         .unwrap();
     let mut saved = None;

@@ -42,6 +42,7 @@ fn preferences_default_and_round_trip() {
         history_days: 0,
         collision_policy: ConflictPolicy::Skip,
         on_finish: OnFinish::KeepOpen,
+        ui_theme: UiTheme::System,
     };
     store.set_preferences(&custom).unwrap();
     assert_eq!(store.preferences().unwrap(), custom);
@@ -162,6 +163,7 @@ fn history_survives_reopen() {
         history_days: 1,
         collision_policy: ConflictPolicy::Skip,
         on_finish: OnFinish::KeepOpen,
+        ui_theme: UiTheme::System,
     };
     {
         let mut store = Store::open(&path).unwrap();
