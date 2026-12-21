@@ -6,8 +6,8 @@ Download `omnicopy-<version>-x86_64-unknown-linux-gnu.tar.gz` from the release
 page and extract it:
 
 ```bash
-tar -xzf omnicopy-0.1.0-x86_64-unknown-linux-gnu.tar.gz
-cd omnicopy-0.1.0-x86_64-unknown-linux-gnu
+tar -xzf omnicopy-0.1.2-x86_64-unknown-linux-gnu.tar.gz
+cd omnicopy-0.1.2-x86_64-unknown-linux-gnu
 ./bin/omnicopy-gui
 ```
 

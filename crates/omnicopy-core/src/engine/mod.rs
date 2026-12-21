@@ -24,6 +24,7 @@ pub mod event;
 
 pub use event::{
     ConflictFile, EngineEvent, EntrySnapshot, TargetSnapshot, TaskOutcome, TaskSummary,
+    WorkerProgress,
 };
 
 #[derive(Debug, thiserror::Error)]
@@ -135,6 +136,7 @@ enum Internal {
         files_failed: u32,
         speed_bps: f64,
         eta_secs: Option<u64>,
+        workers: Vec<WorkerProgress>,
     },
     Finished {
         task_id: TaskId,
@@ -149,6 +151,28 @@ struct TargetResult {
     status: EntryStatus,
     hash: Option<String>,
     error: Option<String>,
+}
+
+struct WorkerSlot {
+    entry: AtomicI64,
+    bytes_done: AtomicU64,
+    bytes_total: AtomicU64,
+}
+
+impl WorkerSlot {
+    fn new() -> Self {
+        Self {
+            entry: AtomicI64::new(-1),
+            bytes_done: AtomicU64::new(0),
+            bytes_total: AtomicU64::new(0),
+        }
+    }
+
+    fn reset(&self) {
+        self.entry.store(-1, Ordering::Relaxed);
+        self.bytes_done.store(0, Ordering::Relaxed);
+        self.bytes_total.store(0, Ordering::Relaxed);
+    }
 }
 
 struct TaskControl {
@@ -1381,6 +1405,7 @@ impl Engine {
                 files_failed,
                 speed_bps,
                 eta_secs,
+                workers,
             } => {
                 self.emit(EngineEvent::Progress {
                     task_id,
@@ -1391,6 +1416,7 @@ impl Engine {
                     files_failed,
                     speed_bps,
                     eta_secs,
+                    workers,
                 });
             }
             Internal::Finished {
@@ -2008,6 +2034,10 @@ fn run_entries(
     }
     drop(queue_tx);
 
+    let worker_count = task.options.threads.max(1).min(file_count.max(1));
+    let slots: Vec<Arc<WorkerSlot>> = (0..worker_count)
+        .map(|_| Arc::new(WorkerSlot::new()))
+        .collect();
     let stop_report = Arc::new(AtomicBool::new(false));
     let reporter = {
         let tx = tx.clone();
@@ -2016,9 +2046,12 @@ fn run_entries(
         let done_count = files_done.clone();
         let skipped_count = files_skipped.clone();
         let failed_count = files_failed.clone();
+        let slots = slots.clone();
         thread::spawn(move || {
             let mut last_bytes = 0u64;
             let mut last_at = Instant::now();
+            let mut previous: Vec<(i64, u64, Instant, f64)> =
+                vec![(-1, 0, Instant::now(), 0.0); slots.len()];
             while !stop.load(Ordering::Relaxed) {
                 thread::sleep(Duration::from_millis(100));
                 let now = Instant::now();
@@ -2037,6 +2070,48 @@ fn run_entries(
                 } else {
                     None
                 };
+                let mut workers = Vec::with_capacity(slots.len());
+                for (index, slot) in slots.iter().enumerate() {
+                    let entry = slot.entry.load(Ordering::Relaxed);
+                    let bytes = slot.bytes_done.load(Ordering::Relaxed);
+                    let total = slot.bytes_total.load(Ordering::Relaxed);
+                    let (previous_entry, previous_bytes, previous_at, previous_speed) =
+                        previous[index];
+                    let worker_speed = if entry < 0 || total == 0 {
+                        0.0
+                    } else {
+                        let elapsed = now.duration_since(previous_at).as_secs_f64();
+                        let delta = if entry == previous_entry {
+                            bytes.saturating_sub(previous_bytes)
+                        } else {
+                            bytes
+                        };
+                        let instant = if elapsed > 0.0 {
+                            delta as f64 / elapsed
+                        } else {
+                            0.0
+                        };
+                        if instant > 0.0 {
+                            if entry == previous_entry && previous_speed > 0.0 {
+                                0.7 * previous_speed + 0.3 * instant
+                            } else {
+                                instant
+                            }
+                        } else if entry == previous_entry {
+                            previous_speed * 0.5
+                        } else {
+                            0.0
+                        }
+                    };
+                    previous[index] = (entry, bytes, now, worker_speed);
+                    workers.push(WorkerProgress {
+                        worker: index,
+                        entry_id: (entry >= 0).then_some(entry),
+                        bytes_done: if entry >= 0 { bytes } else { 0 },
+                        bytes_total: if entry >= 0 { total } else { 0 },
+                        speed_bps: worker_speed,
+                    });
+                }
                 let _ = tx.send(Internal::Progress {
                     task_id,
                     bytes_done: done,
@@ -2046,15 +2121,16 @@ fn run_entries(
                     files_failed: failed_count.load(Ordering::Relaxed),
                     speed_bps: speed,
                     eta_secs: eta,
+                    workers,
                 });
             }
         })
     };
 
-    let worker_count = task.options.threads.max(1).min(file_count.max(1));
     let mut workers = Vec::with_capacity(worker_count);
-    for _ in 0..worker_count {
+    for slot in &slots {
         let receiver = queue_rx.clone();
+        let slot = Arc::clone(slot);
         let options = task.options.clone();
         let worker_control = control.clone();
         let worker_skip = skip_target.clone();
@@ -2078,6 +2154,12 @@ fn run_entries(
                     continue;
                 }
                 worker_current.store(entry.id, Ordering::Relaxed);
+                slot.entry.store(entry.id, Ordering::Relaxed);
+                slot.bytes_done.store(0, Ordering::Relaxed);
+                slot.bytes_total.store(
+                    entry.size.saturating_mul(targets.len() as u64),
+                    Ordering::Relaxed,
+                );
                 let _ = worker_tx.send(Internal::EntryUpdated {
                     task_id,
                     entry: updated_snapshot(&entry, EntryStatus::Writing, None, None, None),
@@ -2197,6 +2279,8 @@ fn run_entries(
                             }
                         }
                     }
+                    let target_base = entry.size.saturating_mul(target_index as u64);
+                    let progress_slot = slot.clone();
                     let result = copy_file_with_mode(
                         &entry.source_path,
                         &destination,
@@ -2205,7 +2289,11 @@ fn run_entries(
                         &worker_control,
                         &|| worker_skip.load(Ordering::Relaxed) == entry.id,
                         mode,
-                        |_| {},
+                        |bytes| {
+                            progress_slot
+                                .bytes_done
+                                .store(target_base.saturating_add(bytes), Ordering::Relaxed);
+                        },
                     );
                     match result {
                         Ok(outcome) => {
@@ -2274,6 +2362,7 @@ fn run_entries(
                     }
                 }
                 worker_current.store(-1, Ordering::Relaxed);
+                slot.reset();
                 if cancelled_here {
                     let _ = worker_tx.send(Internal::EntryUpdated {
                         task_id,
@@ -2402,6 +2491,14 @@ fn run_entries(
         files_failed: files_failed.load(Ordering::Relaxed),
         speed_bps: speed,
         eta_secs: eta,
+        workers: slots
+            .iter()
+            .enumerate()
+            .map(|(index, _)| WorkerProgress {
+                worker: index,
+                ..WorkerProgress::default()
+            })
+            .collect(),
     });
 
     let outcome = if cancelled {

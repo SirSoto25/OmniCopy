@@ -4,6 +4,23 @@ All notable changes to OmniCopy are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project
 follows [Semantic Versioning](https://semver.org/).
 
+## [0.1.2] - 2026-12-21
+
+### Added
+
+- Resizable file-list columns with ellipsis truncation and full hashes in the
+  selected-file panel; verified rows, hashes and status are highlighted in
+  green.
+- Per-worker progress bars (file name, bytes, percentage and speed) and
+  aggregate speed feedback, driven by worker-tagged progress events.
+- File-list auto-scroll that follows the current file and pauses when the user
+  scrolls manually, with a toggle to resume it.
+- Copy/Move selector in the GUI toolbar.
+
+### Fixed
+
+- Hash columns in the file list no longer overlap or squeeze the Path column.
+
 ## [0.1.1] - 2026-12-12
 
 ### Fixed

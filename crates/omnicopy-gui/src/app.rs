@@ -1,11 +1,14 @@
 use crate::format::{format_bytes, format_eta, format_speed};
 use crate::single_instance::{InstanceLock, LockError};
 use crate::theme;
+use crate::views::file_list::FILE_LIST_SCROLL_ID;
+use crate::virtual_list::ROW_HEIGHT;
 use iced::widget::{button, checkbox, column, container, progress_bar, row, scrollable, text};
 use iced::{Alignment, Element, Length, Subscription, Task, Theme};
 use omnicopy_core::checksum::{extension_for, parse_from_clipboard};
 use omnicopy_core::engine::{
-    ConflictFile, EngineEvent, EngineHandle, EntrySnapshot, TaskOutcome, TaskSummary, spawn,
+    ConflictFile, EngineEvent, EngineHandle, EntrySnapshot, TaskOutcome, TaskSummary,
+    WorkerProgress, spawn,
 };
 use omnicopy_core::model::{
     ConflictPolicy, EntryId, EntryKind, EntryStatus, HashAlgorithm, NewTask, OnFinish, PathMode,
@@ -65,11 +68,48 @@ pub enum Message {
         text: String,
     },
     SavePreferences,
+    ToggleOperation,
+    ColumnResizeStart(usize),
+    ColumnResizeMove(f32),
+    ColumnResizeEnd,
+    ResetColumnWidths,
+    ToggleAutoScroll,
     FilesScrolled {
         offset: f32,
         viewport_h: f32,
     },
     RowSelected(EntryId),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ColumnWidths {
+    pub status: f32,
+    pub source_hash: f32,
+    pub target_hash: f32,
+    pub size: f32,
+}
+
+impl Default for ColumnWidths {
+    fn default() -> Self {
+        Self {
+            status: 96.0,
+            source_hash: 170.0,
+            target_hash: 170.0,
+            size: 86.0,
+        }
+    }
+}
+
+impl ColumnWidths {
+    pub fn apply_drag(&mut self, column: usize, delta: f32) {
+        match column {
+            0 => self.status = (self.status + delta).clamp(64.0, 260.0),
+            1 => self.source_hash = (self.source_hash - delta).clamp(64.0, 720.0),
+            2 => self.source_hash = (self.source_hash + delta).clamp(64.0, 720.0),
+            3 => self.target_hash = (self.target_hash + delta).clamp(64.0, 720.0),
+            _ => {}
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -102,6 +142,14 @@ pub struct AppState {
     pub recents: Vec<PathBuf>,
     pub last_outcome: Option<TaskOutcome>,
     pub queue_idle: bool,
+    pub operation: TaskKind,
+    pub column_widths: ColumnWidths,
+    pub resizing_column: Option<usize>,
+    pub resize_last_x: Option<f32>,
+    pub auto_scroll: bool,
+    pub expected_scroll: Option<f32>,
+    pub follow_entry: Option<EntryId>,
+    pub selected_entry: Option<EntryId>,
 }
 
 impl Default for AppState {
@@ -125,6 +173,14 @@ impl Default for AppState {
             favorites: Vec::new(),
             recents: Vec::new(),
             last_outcome: None,
+            operation: TaskKind::Copy,
+            column_widths: ColumnWidths::default(),
+            resizing_column: None,
+            resize_last_x: None,
+            auto_scroll: true,
+            expected_scroll: None,
+            follow_entry: None,
+            selected_entry: None,
         }
     }
 }
@@ -182,6 +238,7 @@ pub struct TaskView {
     pub files_failed: u32,
     pub totals: Totals,
     pub speed_history: std::collections::VecDeque<f64>,
+    pub workers: Vec<WorkerProgress>,
 }
 
 impl Default for TaskView {
@@ -202,6 +259,7 @@ impl Default for TaskView {
             files_failed: 0,
             totals: Totals::default(),
             speed_history: std::collections::VecDeque::with_capacity(120),
+            workers: Vec::new(),
         }
     }
 }
@@ -367,11 +425,16 @@ impl AppState {
                     && task.id == task_id
                 {
                     let row = FileRow::from(entry);
-                    if let Some(&index) = task.index.get(&row.id) {
+                    let follow = row.status == EntryStatus::Writing;
+                    let row_id = row.id;
+                    if let Some(&index) = task.index.get(&row_id) {
                         task.files[index] = row;
                     } else {
-                        task.index.insert(row.id, task.files.len());
+                        task.index.insert(row_id, task.files.len());
                         task.files.push(row);
+                    }
+                    if follow {
+                        self.follow_entry = Some(row_id);
                     }
                 }
             }
@@ -396,10 +459,12 @@ impl AppState {
                 files_failed,
                 speed_bps,
                 eta_secs,
+                workers,
             } => {
                 if let Some(task) = self.task.as_mut()
                     && task.id == task_id
                 {
+                    task.workers = workers;
                     task.bytes_done = bytes_done;
                     task.bytes_total = bytes_total;
                     task.files_done = files_done;
@@ -565,6 +630,29 @@ impl App {
                             .unwrap();
                         state.state.selected = Some(id);
                         let _ = engine.load_task(id);
+                    }
+                }
+                if let Some(entry_id) = state.state.follow_entry.take()
+                    && state.state.auto_scroll
+                    && let Some(task) = &state.state.task
+                    && let Some(&index) = task.index.get(&entry_id)
+                {
+                    let row_top = index as f32 * ROW_HEIGHT;
+                    let viewport = state.state.viewport_h.max(ROW_HEIGHT);
+                    let top = state.state.file_scroll_y;
+                    let bottom = top + viewport - ROW_HEIGHT;
+                    if row_top < top || row_top > bottom {
+                        let max_scroll = (task.files.len() as f32 * ROW_HEIGHT - viewport).max(0.0);
+                        let y = (row_top - (viewport - ROW_HEIGHT) / 2.0).clamp(0.0, max_scroll);
+                        state.state.expected_scroll = Some(y);
+                        state.state.file_scroll_y = y;
+                        return iced::widget::operation::scroll_to(
+                            FILE_LIST_SCROLL_ID,
+                            iced::widget::operation::AbsoluteOffset {
+                                x: None,
+                                y: Some(y),
+                            },
+                        );
                     }
                 }
             }
@@ -741,8 +829,59 @@ impl App {
                     let _ = engine.set_preferences(state.state.preferences.clone());
                 }
             }
+            Message::ToggleOperation => {
+                state.state.operation = if state.state.operation == TaskKind::Move {
+                    TaskKind::Copy
+                } else {
+                    TaskKind::Move
+                };
+            }
+            Message::ColumnResizeStart(column) => {
+                state.state.resizing_column = Some(column);
+                state.state.resize_last_x = None;
+            }
+            Message::ColumnResizeMove(x) => {
+                if let Some(column) = state.state.resizing_column {
+                    if let Some(last) = state.state.resize_last_x {
+                        state.state.column_widths.apply_drag(column, x - last);
+                    }
+                    state.state.resize_last_x = Some(x);
+                }
+            }
+            Message::ColumnResizeEnd => {
+                state.state.resizing_column = None;
+                state.state.resize_last_x = None;
+            }
+            Message::ResetColumnWidths => {
+                state.state.column_widths = ColumnWidths::default();
+            }
+            Message::ToggleAutoScroll => {
+                state.state.auto_scroll = !state.state.auto_scroll;
+                if state.state.auto_scroll
+                    && let Some(task) = &state.state.task
+                {
+                    state.state.follow_entry = task
+                        .files
+                        .iter()
+                        .find(|file| file.status == EntryStatus::Writing)
+                        .map(|file| file.id)
+                        .or(state.state.selected_entry);
+                }
+            }
             Message::FilesScrolled { offset, viewport_h } => {
-                state.state.file_scroll_y = offset.max(0.0);
+                let offset = offset.max(0.0);
+                let programmatic = state
+                    .state
+                    .expected_scroll
+                    .take()
+                    .is_some_and(|expected| (offset - expected).abs() <= 24.0);
+                if !programmatic
+                    && state.state.auto_scroll
+                    && (offset - state.state.file_scroll_y).abs() > 2.0
+                {
+                    state.state.auto_scroll = false;
+                }
+                state.state.file_scroll_y = offset;
                 state.state.viewport_h = viewport_h.max(1.0);
             }
             Message::Tab(tab) => {
@@ -780,7 +919,9 @@ impl App {
                     state.state.target = Some(path);
                 }
             }
-            Message::RowSelected(_) => {}
+            Message::RowSelected(entry_id) => {
+                state.state.selected_entry = Some(entry_id);
+            }
         }
         Task::none()
     }
@@ -830,8 +971,13 @@ impl App {
         root.into()
     }
 
-    pub fn subscription(_state: &Self) -> Subscription<Message> {
-        iced::time::every(Duration::from_millis(100)).map(|_| Message::Poll)
+    pub fn subscription(state: &Self) -> Subscription<Message> {
+        let poll = iced::time::every(Duration::from_millis(100)).map(|_| Message::Poll);
+        if state.state.resizing_column.is_some() {
+            Subscription::batch([poll, iced::event::listen_with(resize_event)])
+        } else {
+            poll
+        }
     }
 
     pub fn theme(_state: &Self) -> Theme {
@@ -888,6 +1034,22 @@ fn message_is_poll(message: &Message) -> bool {
     matches!(message, Message::Poll)
 }
 
+fn resize_event(
+    event: iced::Event,
+    _status: iced::event::Status,
+    _window: iced::window::Id,
+) -> Option<Message> {
+    match event {
+        iced::Event::Mouse(iced::mouse::Event::CursorMoved { position }) => {
+            Some(Message::ColumnResizeMove(position.x))
+        }
+        iced::Event::Mouse(iced::mouse::Event::ButtonReleased(iced::mouse::Button::Left)) => {
+            Some(Message::ColumnResizeEnd)
+        }
+        _ => None,
+    }
+}
+
 async fn read_clipboard() -> String {
     String::new()
 }
@@ -901,7 +1063,7 @@ fn create_task_from_selection(app: &mut App) -> bool {
         return false;
     };
     let task = NewTask {
-        kind: TaskKind::Copy,
+        kind: app.state.operation,
         sources: vec![source],
         targets: vec![target],
         options: app.state.preferences_draft.copy_options(),
@@ -959,6 +1121,7 @@ fn toolbar(state: &AppState) -> Element<'_, Message> {
             text("OmniCopy").size(20),
             button("Source").on_press(Message::PickSource),
             button("Target").on_press(Message::PickTarget),
+            button(text(operation_label(state.operation))).on_press(Message::ToggleOperation),
             button("Start").on_press(Message::Start),
             button("Test").on_press(Message::TestSources),
             button("Verify").on_press(Message::VerifyTask),
@@ -1089,7 +1252,7 @@ fn operation_panel(state: &AppState) -> Element<'_, Message> {
         .as_ref()
         .map(|path| path.display().to_string())
         .unwrap_or_else(|| "No target".to_string());
-    column![
+    let mut panel = column![
         row![
             text("Source").width(70).size(12),
             text(source).width(Length::Fill).size(12),
@@ -1104,7 +1267,56 @@ fn operation_panel(state: &AppState) -> Element<'_, Message> {
             text(format_eta(task.eta_secs)).size(12),
         ]
         .spacing(12),
-        progress_bar(0.0..=1.0, task.progress),
+    ];
+    if matches!(
+        task.state,
+        TaskState::Running | TaskState::Paused | TaskState::Stopping | TaskState::Verifying
+    ) {
+        let slot_count = if task.workers.is_empty() {
+            state.preferences_draft.threads.max(1)
+        } else {
+            task.workers.len()
+        };
+        for index in 0..slot_count {
+            let worker = task.workers.iter().find(|worker| worker.worker == index);
+            let active =
+                worker.and_then(|worker| worker.entry_id.map(|entry_id| (worker, entry_id)));
+            let (name, done, total, worker_speed, fraction) = match active {
+                Some((worker, entry_id)) => {
+                    let name = task
+                        .index
+                        .get(&entry_id)
+                        .map(|&row| task.files[row].path.display().to_string())
+                        .unwrap_or_else(|| format!("File #{entry_id}"));
+                    let fraction = if worker.bytes_total > 0 {
+                        (worker.bytes_done as f32 / worker.bytes_total as f32).clamp(0.0, 1.0)
+                    } else {
+                        0.0
+                    };
+                    (
+                        name,
+                        worker.bytes_done,
+                        worker.bytes_total,
+                        worker.speed_bps,
+                        fraction,
+                    )
+                }
+                None => ("Waiting for a file".to_string(), 0, 0, 0.0, 0.0),
+            };
+            panel = panel.push(
+                row![
+                    text(format!("Slot {}", index + 1)).width(52).size(11),
+                    text(name).width(Length::Fill).size(11),
+                    text(format!("{} / {}", format_bytes(done), format_bytes(total))).size(11),
+                    text(format_speed(worker_speed)).size(11),
+                    text(format!("{:.0}%", fraction * 100.0)).size(11),
+                ]
+                .spacing(8),
+            );
+            panel = panel.push(progress_bar(0.0..=1.0, fraction));
+        }
+    }
+    panel = panel.push(
         row![
             text(format!(
                 "{} / {}",
@@ -1122,6 +1334,8 @@ fn operation_panel(state: &AppState) -> Element<'_, Message> {
             text(label).size(13),
         ]
         .spacing(16),
+    );
+    panel = panel.push(
         row![
             button("Pause").on_press_maybe(control.can_pause().then_some(Message::Pause)),
             button("Resume").on_press_maybe(control.can_resume().then_some(Message::Resume)),
@@ -1137,10 +1351,8 @@ fn operation_panel(state: &AppState) -> Element<'_, Message> {
         ]
         .spacing(8)
         .align_y(Alignment::Center),
-    ]
-    .spacing(10)
-    .padding(16)
-    .into()
+    );
+    panel.spacing(10).padding(16).into()
 }
 
 fn next_conflict_policy(current: ConflictPolicy) -> ConflictPolicy {
@@ -1363,6 +1575,13 @@ fn log_view(state: &AppState) -> Element<'_, Message> {
     .into()
 }
 
+fn operation_label(operation: TaskKind) -> &'static str {
+    match operation {
+        TaskKind::Move => "Op: Move",
+        _ => "Op: Copy",
+    }
+}
+
 fn state_label(state: TaskState) -> &'static str {
     match state {
         TaskState::Queued => "Queued",
@@ -1436,5 +1655,54 @@ mod tests {
         app.state.preferences_draft.threads = 2;
         let _ = App::update(&mut app, Message::SavePreferences);
         assert_eq!(app.state.preferences.threads, 2);
+    }
+
+    #[test]
+    fn column_resize_messages_update_and_reset_widths() {
+        let mut app = test_app();
+        let before = app.state.column_widths.status;
+        let _ = App::update(&mut app, Message::ColumnResizeStart(0));
+        let _ = App::update(&mut app, Message::ColumnResizeMove(100.0));
+        let _ = App::update(&mut app, Message::ColumnResizeMove(120.0));
+        assert_eq!(app.state.column_widths.status, before + 20.0);
+        let _ = App::update(&mut app, Message::ColumnResizeEnd);
+        assert!(app.state.resizing_column.is_none());
+        let _ = App::update(&mut app, Message::ResetColumnWidths);
+        assert_eq!(app.state.column_widths.status, before);
+    }
+
+    #[test]
+    fn manual_scroll_pauses_auto_scroll() {
+        let mut app = test_app();
+        assert!(app.state.auto_scroll);
+        let _ = App::update(
+            &mut app,
+            Message::FilesScrolled {
+                offset: 200.0,
+                viewport_h: 300.0,
+            },
+        );
+        assert!(!app.state.auto_scroll);
+    }
+
+    #[test]
+    fn move_operation_removes_source_after_copy() {
+        let dir = tempdir().unwrap();
+        let mut app = test_app();
+        let source_dir = source(dir.path(), "a");
+        let target_dir = dir.path().join("out");
+        app.state.source = Some(source_dir.clone());
+        app.state.target = Some(target_dir.clone());
+        let _ = App::update(&mut app, Message::ToggleOperation);
+        assert_eq!(app.state.operation, TaskKind::Move);
+        let _ = App::update(&mut app, Message::Start);
+        pump_until(&mut app, |app| {
+            app.state
+                .tasks
+                .iter()
+                .any(|task| task.state == TaskState::Done)
+        });
+        assert!(!source_dir.join("a.txt").exists());
+        assert!(target_dir.join("a/a.txt").exists());
     }
 }
