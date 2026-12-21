@@ -1,6 +1,7 @@
 use omnicopy_core::engine::EngineEvent;
 use omnicopy_core::model::{ConflictPolicy, HashAlgorithm, OnFinish, Preferences, UiTheme};
 use omnicopy_gui::app::AppState;
+use omnicopy_gui::theme::Mode;
 
 #[test]
 fn preferences_event_replaces_draft_and_saved() {
@@ -36,4 +37,17 @@ fn copy_options_follow_the_preferences() {
     assert!(!options.verify_after_copy);
     assert_eq!(options.threads, 2);
     assert_eq!(options.algorithm, HashAlgorithm::Md5);
+}
+
+#[test]
+fn effective_mode_follows_system_and_explicit_preference() {
+    let mut state = AppState::default();
+    assert_eq!(state.mode(), Mode::Light);
+    state.system_dark = true;
+    assert_eq!(state.mode(), Mode::Dark);
+    state.preferences.ui_theme = UiTheme::Light;
+    assert_eq!(state.mode(), Mode::Light);
+    state.system_dark = false;
+    state.preferences.ui_theme = UiTheme::Dark;
+    assert_eq!(state.mode(), Mode::Dark);
 }

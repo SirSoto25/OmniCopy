@@ -12,7 +12,7 @@ use omnicopy_core::engine::{
 };
 use omnicopy_core::model::{
     ConflictPolicy, EntryId, EntryKind, EntryStatus, HashAlgorithm, NewTask, OnFinish, PathMode,
-    Preferences, TaskId, TaskKind, TaskState, Totals,
+    Preferences, TaskId, TaskKind, TaskState, Totals, UiTheme,
 };
 use omnicopy_core::platform::SystemPlatform;
 use omnicopy_core::report::ReportFormat;
@@ -79,6 +79,8 @@ pub enum Message {
         viewport_h: f32,
     },
     RowSelected(EntryId),
+    SystemThemeChanged(iced::theme::Mode),
+    ToggleTheme,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -150,6 +152,7 @@ pub struct AppState {
     pub expected_scroll: Option<f32>,
     pub follow_entry: Option<EntryId>,
     pub selected_entry: Option<EntryId>,
+    pub system_dark: bool,
 }
 
 impl Default for AppState {
@@ -181,6 +184,7 @@ impl Default for AppState {
             expected_scroll: None,
             follow_entry: None,
             selected_entry: None,
+            system_dark: false,
         }
     }
 }
@@ -353,6 +357,10 @@ pub fn should_finish(state: &AppState) -> Option<OnFinish> {
 }
 
 impl AppState {
+    pub fn mode(&self) -> theme::Mode {
+        theme::resolve_mode(self.preferences.ui_theme, self.system_dark)
+    }
+
     pub fn prepare_test(&mut self) {
         self.test_mode = true;
         self.target = None;
@@ -569,13 +577,14 @@ impl AppState {
 
 impl Default for App {
     fn default() -> Self {
-        Self::new()
+        Self::new().0
     }
 }
 
 impl App {
-    pub fn new() -> Self {
-        match open_engine() {
+    pub fn new() -> (Self, Task<Message>) {
+        let boot_task = iced::system::theme().map(Message::SystemThemeChanged);
+        let app = match open_engine() {
             Ok((engine, instance)) => {
                 let _ = engine.recover();
                 let _ = engine.load_preferences();
@@ -595,7 +604,8 @@ impl App {
                 fatal: Some(error),
                 finish_acted: false,
             },
-        }
+        };
+        (app, boot_task)
     }
 
     pub fn update(state: &mut Self, message: Message) -> Task<Message> {
@@ -922,6 +932,22 @@ impl App {
             Message::RowSelected(entry_id) => {
                 state.state.selected_entry = Some(entry_id);
             }
+            Message::SystemThemeChanged(mode) => match mode {
+                iced::theme::Mode::Light => state.state.system_dark = false,
+                iced::theme::Mode::Dark => state.state.system_dark = true,
+                iced::theme::Mode::None => {}
+            },
+            Message::ToggleTheme => {
+                let next = match state.state.mode() {
+                    theme::Mode::Light => UiTheme::Dark,
+                    theme::Mode::Dark => UiTheme::Light,
+                };
+                state.state.preferences.ui_theme = next;
+                state.state.preferences_draft.ui_theme = next;
+                if let Some(engine) = &state.engine {
+                    let _ = engine.set_preferences(state.state.preferences.clone());
+                }
+            }
         }
         Task::none()
     }
@@ -972,16 +998,18 @@ impl App {
     }
 
     pub fn subscription(state: &Self) -> Subscription<Message> {
-        let poll = iced::time::every(Duration::from_millis(100)).map(|_| Message::Poll);
+        let mut subscriptions = vec![
+            iced::time::every(Duration::from_millis(100)).map(|_| Message::Poll),
+            iced::system::theme_changes().map(Message::SystemThemeChanged),
+        ];
         if state.state.resizing_column.is_some() {
-            Subscription::batch([poll, iced::event::listen_with(resize_event)])
-        } else {
-            poll
+            subscriptions.push(iced::event::listen_with(resize_event));
         }
+        Subscription::batch(subscriptions)
     }
 
-    pub fn theme(_state: &Self) -> Theme {
-        theme::theme()
+    pub fn theme(state: &Self) -> Theme {
+        theme::iced_theme(state.state.mode())
     }
 }
 
@@ -1669,6 +1697,22 @@ mod tests {
         assert!(app.state.resizing_column.is_none());
         let _ = App::update(&mut app, Message::ResetColumnWidths);
         assert_eq!(app.state.column_widths.status, before);
+    }
+
+    #[test]
+    fn theme_toggle_sets_explicit_mode_and_persists() {
+        let mut app = test_app();
+        let _ = App::update(
+            &mut app,
+            Message::SystemThemeChanged(iced::theme::Mode::Dark),
+        );
+        assert_eq!(app.state.mode(), theme::Mode::Dark);
+        let _ = App::update(&mut app, Message::ToggleTheme);
+        assert_eq!(app.state.mode(), theme::Mode::Light);
+        assert_eq!(app.state.preferences.ui_theme, UiTheme::Light);
+        let _ = App::update(&mut app, Message::ToggleTheme);
+        assert_eq!(app.state.mode(), theme::Mode::Dark);
+        assert_eq!(app.state.preferences.ui_theme, UiTheme::Dark);
     }
 
     #[test]
