@@ -1,6 +1,6 @@
 # OmniCopy UI redesign — Slate Studio (light/dark)
 
-Status: awaiting approval.
+Status: approved and implemented.
 
 ## Intent
 

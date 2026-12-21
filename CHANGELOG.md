@@ -8,6 +8,9 @@ follows [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- Redesigned Slate Studio GUI layout with Tokyo Night dark and adapted Tokyo
+  Night Day light themes; follows the system theme and supports a persisted
+  light/dark toggle.
 - Resizable file-list columns with ellipsis truncation and full hashes in the
   selected-file panel; verified rows, hashes and status are highlighted in
   green.

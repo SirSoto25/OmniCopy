@@ -130,11 +130,6 @@ pub fn iced_theme(mode: Mode) -> Theme {
     )
 }
 
-/// Compatibility wrapper until the app resolves the effective mode.
-pub fn theme() -> Theme {
-    iced_theme(Mode::Dark)
-}
-
 pub fn semibold() -> Font {
     Font {
         weight: Weight::Semibold,

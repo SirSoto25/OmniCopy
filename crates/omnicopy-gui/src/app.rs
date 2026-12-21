@@ -3,8 +3,10 @@ use crate::single_instance::{InstanceLock, LockError};
 use crate::theme;
 use crate::views::file_list::FILE_LIST_SCROLL_ID;
 use crate::virtual_list::ROW_HEIGHT;
-use iced::widget::{button, checkbox, column, container, progress_bar, row, scrollable, text};
-use iced::{Alignment, Element, Length, Subscription, Task, Theme};
+use iced::widget::{
+    button, checkbox, column, container, progress_bar, row, scrollable, space, text,
+};
+use iced::{Alignment, Background, Border, Element, Length, Subscription, Task, Theme};
 use omnicopy_core::checksum::{extension_for, parse_from_clipboard};
 use omnicopy_core::engine::{
     ConflictFile, EngineEvent, EngineHandle, EntrySnapshot, TaskOutcome, TaskSummary,
@@ -953,48 +955,72 @@ impl App {
     }
 
     pub fn view(state: &Self) -> Element<'_, Message> {
+        let palette = theme::palette(state.state.mode());
         if let Some(fatal) = &state.fatal {
-            return container(text(fatal.clone()))
-                .width(Length::Fill)
-                .height(Length::Fill)
-                .center_x(Length::Fill)
-                .center_y(Length::Fill)
-                .into();
+            return container(
+                container(
+                    column![
+                        text("OmniCopy cannot start")
+                            .size(16)
+                            .font(theme::semibold())
+                            .color(palette.text),
+                        text(fatal.clone()).size(12).color(palette.muted),
+                    ]
+                    .spacing(6),
+                )
+                .padding(24)
+                .style(theme::card(palette)),
+            )
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .center_x(Length::Fill)
+            .center_y(Length::Fill)
+            .style(theme::app_background(palette))
+            .into();
         }
 
-        let sidebar = container(sidebar_view(&state.state))
-            .width(240)
-            .height(Length::Fill)
-            .padding(12);
         let content: Element<'_, Message> = match state.state.tab {
             Tab::FileList => column![
-                operation_panel(&state.state),
-                crate::views::file_list::view(&state.state)
+                operation_panel(&state.state, palette),
+                container(crate::views::file_list::view(&state.state))
+                    .padding(16)
+                    .width(Length::Fill)
+                    .height(Length::Fill)
+                    .style(theme::card(palette)),
             ]
             .spacing(12)
             .height(Length::Fill)
             .into(),
-            Tab::Options => options_view(&state.state),
+            Tab::Options => options_view(&state.state, palette),
             Tab::Target => crate::views::target_tab::view(&state.state),
-            Tab::Status => status_view(&state.state),
-            Tab::Log => log_view(&state.state),
-            Tab::About => about_view(),
+            Tab::Status => status_view(&state.state, palette),
+            Tab::Log => log_view(&state.state, palette),
+            Tab::About => about_view(palette),
         };
-        let main = column![tabs(), content]
+        let main = column![tabs(state.state.tab, palette), content]
             .spacing(12)
             .width(Length::Fill)
             .height(Length::Fill)
             .padding(12);
 
-        let mut root = column![toolbar(&state.state)].spacing(0);
+        let mut root = column![top_bar(&state.state, palette)].spacing(0);
         if let Some(error) = &state.state.error {
-            root = root.push(text(error.clone()).size(12));
+            root = root.push(
+                container(text(error.clone()).size(12).color(palette.text))
+                    .padding([8, 16])
+                    .width(Length::Fill)
+                    .style(theme::alert(palette, palette.danger)),
+            );
         }
         if let Some(conflict) = &state.state.conflict {
-            root = root.push(conflict_view(conflict));
+            root = root.push(conflict_view(conflict, palette));
         }
-        root = root.push(row![sidebar, main].height(Length::Fill));
-        root.into()
+        root = root.push(row![sidebar_view(&state.state, palette), main].height(Length::Fill));
+        container(root)
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .style(theme::app_background(palette))
+            .into()
     }
 
     pub fn subscription(state: &Self) -> Subscription<Message> {
@@ -1127,66 +1153,195 @@ fn open_engine() -> Result<(EngineHandle, InstanceLock), String> {
     Ok((engine, instance))
 }
 
-fn toolbar(state: &AppState) -> Element<'_, Message> {
-    let on_finish_label = match state.preferences_draft.on_finish {
-        OnFinish::KeepOpen => "On finish: keep open",
-        OnFinish::CloseApp => "On finish: close app",
-        OnFinish::Shutdown => "On finish: shutdown",
-        OnFinish::Sleep => "On finish: sleep",
-        OnFinish::Hibernate => "On finish: hibernate",
+fn top_bar(state: &AppState, p: theme::Palette) -> Element<'_, Message> {
+    let theme_label = match state.mode() {
+        theme::Mode::Light => "☀ Light",
+        theme::Mode::Dark => "☾ Dark",
     };
-    let status = match &state.task {
-        Some(task) => format!(
-            "{}  {:.1}%  {}",
-            state_label(task.state),
-            task.progress * 100.0,
-            format_speed(task.speed_bps)
-        ),
-        None => "Ready".to_string(),
+    let on_finish = match state.preferences_draft.on_finish {
+        OnFinish::KeepOpen => "Keep open",
+        OnFinish::CloseApp => "Close app",
+        OnFinish::Shutdown => "Shutdown",
+        OnFinish::Sleep => "Sleep",
+        OnFinish::Hibernate => "Hibernate",
     };
-    container(
+    let start_label = if state.operation == TaskKind::Move {
+        "Start move"
+    } else {
+        "Start copy"
+    };
+    let brand = row![
+        container(text("◆").size(15).color(p.accent)).padding([4, 7]),
+        text("OmniCopy")
+            .size(18)
+            .font(theme::semibold())
+            .color(p.text),
+    ]
+    .spacing(4)
+    .align_y(Alignment::Center);
+    let operation = container(
         row![
-            text("OmniCopy").size(20),
-            button("Source").on_press(Message::PickSource),
-            button("Target").on_press(Message::PickTarget),
-            button(text(operation_label(state.operation))).on_press(Message::ToggleOperation),
-            button("Start").on_press(Message::Start),
-            button("Test").on_press(Message::TestSources),
-            button("Verify").on_press(Message::VerifyTask),
-            button(text(on_finish_label)).on_press(Message::CycleOnFinish),
-            button(if state.preferences_draft.verify_after_copy {
+            button(text("Copy").size(12))
+                .style(theme::button_tab(p, state.operation != TaskKind::Move))
+                .on_press_maybe(
+                    (state.operation != TaskKind::Copy).then_some(Message::ToggleOperation)
+                ),
+            button(text("Move").size(12))
+                .style(theme::button_tab(p, state.operation == TaskKind::Move))
+                .on_press_maybe(
+                    (state.operation != TaskKind::Move).then_some(Message::ToggleOperation)
+                ),
+        ]
+        .spacing(2),
+    )
+    .padding(3)
+    .style(theme::card_alt(p));
+    let actions = row![
+        button(text(theme_label).size(12))
+            .style(theme::button_secondary(p))
+            .on_press(Message::ToggleTheme),
+        button(text(format!("On finish: {on_finish}")).size(12))
+            .style(theme::button_ghost(p))
+            .on_press(Message::CycleOnFinish),
+        button(
+            text(if state.preferences_draft.verify_after_copy {
                 "Verify: on"
             } else {
                 "Verify: off"
             })
-            .on_press(Message::ToggleVerify),
-            text(status).size(12),
-            text(format_eta(
-                state.task.as_ref().and_then(|task| task.eta_secs)
-            ))
-            .size(12),
-        ]
-        .spacing(12)
-        .align_y(Alignment::Center),
+            .size(12)
+        )
+        .style(theme::button_ghost(p))
+        .on_press(Message::ToggleVerify),
+        button(text(start_label).size(13).font(theme::semibold()))
+            .style(theme::button_primary(p))
+            .on_press(Message::Start),
+    ]
+    .spacing(8)
+    .align_y(Alignment::Center);
+    container(
+        row![brand, operation, space().width(Length::Fill), actions]
+            .spacing(16)
+            .align_y(Alignment::Center),
     )
-    .padding(12)
+    .padding([10, 16])
     .width(Length::Fill)
+    .style(move |_| container::Style {
+        background: Some(Background::Color(p.surface)),
+        border: Border {
+            color: p.border,
+            width: 1.0,
+            radius: 0.0.into(),
+        },
+        ..Default::default()
+    })
     .into()
 }
 
-fn sidebar_view(state: &AppState) -> Element<'_, Message> {
-    let mut content = column![text("Tasks").size(14)].spacing(6);
+fn short_text(value: &str, max_chars: usize) -> String {
+    if value.chars().count() <= max_chars {
+        return value.to_string();
+    }
+    if max_chars <= 1 {
+        return "…".to_string();
+    }
+    let mut out: String = value.chars().take(max_chars - 1).collect();
+    out.push('…');
+    out
+}
+
+fn path_picker(
+    label: &'static str,
+    value: &str,
+    message: Message,
+    p: theme::Palette,
+) -> Element<'static, Message> {
+    container(
+        column![
+            text(label).size(10).font(theme::semibold()).color(p.muted),
+            row![
+                text(short_text(value, 30)).size(11).color(p.text),
+                space().width(Length::Fill),
+                button(text("Change").size(11))
+                    .style(theme::button_ghost(p))
+                    .on_press(message),
+            ]
+            .spacing(6)
+            .align_y(Alignment::Center),
+        ]
+        .spacing(2),
+    )
+    .padding([8, 10])
+    .width(Length::Fill)
+    .style(theme::card_alt(p))
+    .into()
+}
+
+fn sidebar_view(state: &AppState, p: theme::Palette) -> Element<'_, Message> {
+    let source = state
+        .source
+        .as_ref()
+        .map(|path| path.display().to_string())
+        .unwrap_or_else(|| "Not selected".to_string());
+    let target = state
+        .target
+        .as_ref()
+        .map(|path| path.display().to_string())
+        .unwrap_or_else(|| "Not selected".to_string());
+    let start_label = if state.operation == TaskKind::Move {
+        "Start move"
+    } else {
+        "Start copy"
+    };
+    let new_transfer = container(
+        column![
+            text("New transfer")
+                .size(13)
+                .font(theme::semibold())
+                .color(p.text),
+            path_picker("SOURCE", &source, Message::PickSource, p),
+            path_picker("TARGET", &target, Message::PickTarget, p),
+            button(text(start_label).font(theme::semibold()))
+                .style(theme::button_primary(p))
+                .on_press(Message::Start)
+                .width(Length::Fill),
+            row![
+                checkbox(state.preferences_draft.verify_after_copy)
+                    .on_toggle(|_| Message::ToggleVerify)
+                    .style(theme::checkbox(p)),
+                text("Verify after copy").size(11).color(p.muted),
+            ]
+            .spacing(6)
+            .align_y(Alignment::Center),
+        ]
+        .spacing(10),
+    )
+    .padding(14)
+    .width(Length::Fill)
+    .style(theme::card(p));
+
+    let mut tasks = column![
+        row![
+            text("Tasks").size(13).font(theme::semibold()).color(p.text),
+            space().width(Length::Fill),
+            text(state.tasks.len().to_string()).size(11).color(p.muted),
+        ]
+        .align_y(Alignment::Center),
+    ]
+    .spacing(6);
     for task in &state.tasks {
         let selected = state.selected == Some(task.id);
         let label = format!("{}  #{}", state_label(task.state), task.id);
-        let mut entry = button(text(label).size(12)).width(Length::Fill);
+        let mut entry = button(text(label).size(11))
+            .style(theme::button_tab(p, selected))
+            .width(Length::Fill);
         if !selected {
             entry = entry.on_press(Message::SelectTask(task.id));
         }
-        content = content.push(entry);
+        tasks = tasks.push(entry);
     }
     if state.tasks.is_empty() {
-        content = content.push(text("No tasks yet").size(12));
+        tasks = tasks.push(text("No tasks yet").size(11).color(p.muted));
     }
     if let Some(selected) = state.selected {
         let selected_state = state
@@ -1195,74 +1350,92 @@ fn sidebar_view(state: &AppState) -> Element<'_, Message> {
             .find(|task| task.id == selected)
             .map(|task| task.state);
         match selected_state {
-            Some(state) if state.is_terminal() => {
-                content =
-                    content.push(button("Delete selected").on_press(Message::DeleteTask(selected)));
-                content = content.push(button("Retry failed").on_press(Message::RetryFailed));
-                content = content.push(button("Export report").on_press(Message::ExportReport));
-                content = content.push(button("Save checksums").on_press(Message::SaveChecksums));
-                content = content
-                    .push(button("Verify from clipboard").on_press(Message::VerifyFromClipboard));
+            Some(selected_state) if selected_state.is_terminal() => {
+                for (label, message) in [
+                    ("Delete selected", Message::DeleteTask(selected)),
+                    ("Retry failed", Message::RetryFailed),
+                    ("Export report", Message::ExportReport),
+                    ("Save checksums", Message::SaveChecksums),
+                    ("Verify from clipboard", Message::VerifyFromClipboard),
+                ] {
+                    tasks = tasks.push(
+                        button(text(label).size(11))
+                            .style(theme::button_secondary(p))
+                            .on_press(message)
+                            .width(Length::Fill),
+                    );
+                }
             }
             Some(_) => {
-                content =
-                    content.push(button("Cancel selected").on_press(Message::CancelTask(selected)));
+                tasks = tasks.push(
+                    button(text("Cancel selected").size(11))
+                        .style(theme::button_secondary(p))
+                        .on_press(Message::CancelTask(selected))
+                        .width(Length::Fill),
+                );
             }
             None => {}
         }
     }
-    content = content.push(button("Clear history").on_press(Message::ClearHistory));
+    tasks = tasks.push(
+        button(text("Clear history").size(11))
+            .style(theme::button_ghost(p))
+            .on_press(Message::ClearHistory)
+            .width(Length::Fill),
+    );
+    let tasks_card = container(scrollable(tasks).style(theme::scrollable(p)))
+        .padding(14)
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .style(theme::card(p));
 
-    if let Some(task) = &state.task {
-        content = content.push(
-            container(
-                column![
-                    text(format!(
-                        "{}  {:.0}%",
-                        state_label(task.state),
-                        task.progress * 100.0
-                    )),
-                    progress_bar(0.0..=1.0, task.progress),
-                    text(format!(
-                        "{} / {}",
-                        format_bytes(task.bytes_done),
-                        format_bytes(task.bytes_total)
-                    ))
-                    .size(12),
-                    text(format!("{} files", task.totals.files)).size(11),
-                ]
-                .spacing(6),
-            )
-            .padding(8),
-        );
-    }
-    if let Some(source) = &state.source {
-        content = content.push(text(format!("From: {}", source.display())).size(11));
-    }
-    if let Some(target) = &state.target {
-        content = content.push(text(format!("To: {}", target.display())).size(11));
-    }
-    scrollable(content).height(Length::Fill).into()
-}
-
-fn tabs() -> Element<'static, Message> {
-    row![
-        button(text("File List")).on_press(Message::Tab(Tab::FileList)),
-        button(text("Target")),
-        button(text("Options")).on_press(Message::Tab(Tab::Options)),
-        button(text("Status")).on_press(Message::Tab(Tab::Status)),
-        button(text("Log")).on_press(Message::Tab(Tab::Log)),
-        button(text("About")).on_press(Message::Tab(Tab::About)),
-    ]
-    .spacing(6)
+    container(
+        column![new_transfer, tasks_card]
+            .spacing(12)
+            .height(Length::Fill),
+    )
+    .width(272)
+    .padding(12)
     .into()
 }
 
-fn operation_panel(state: &AppState) -> Element<'_, Message> {
+fn tabs(active: Tab, p: theme::Palette) -> Element<'static, Message> {
+    let mut bar = row![].spacing(4).align_y(Alignment::Center);
+    for (tab, label) in [
+        (Tab::FileList, "File list"),
+        (Tab::Target, "Target"),
+        (Tab::Options, "Options"),
+        (Tab::Status, "Status"),
+        (Tab::Log, "Log"),
+        (Tab::About, "About"),
+    ] {
+        bar = bar.push(
+            button(text(label).size(12))
+                .style(theme::button_tab(p, tab == active))
+                .on_press(Message::Tab(tab)),
+        );
+    }
+    bar.into()
+}
+
+fn operation_panel(state: &AppState, p: theme::Palette) -> Element<'_, Message> {
     let Some(task) = &state.task else {
-        return container(text("Choose a source and a target to start copying."))
-            .padding(24)
-            .into();
+        return container(
+            column![
+                text("Ready to copy")
+                    .size(15)
+                    .font(theme::semibold())
+                    .color(p.text),
+                text("Choose a source and a target in the sidebar, then press Start.")
+                    .size(12)
+                    .color(p.muted),
+            ]
+            .spacing(4),
+        )
+        .padding(18)
+        .width(Length::Fill)
+        .style(theme::card(p))
+        .into();
     };
     let control = ControlState::new(task.state, true);
     let label = if task.state == TaskState::Done && task.files_failed > 0 {
@@ -1280,22 +1453,30 @@ fn operation_panel(state: &AppState) -> Element<'_, Message> {
         .as_ref()
         .map(|path| path.display().to_string())
         .unwrap_or_else(|| "No target".to_string());
+
     let mut panel = column![
         row![
-            text("Source").width(70).size(12),
-            text(source).width(Length::Fill).size(12),
-            text(format!("{:.1}%", task.progress * 100.0)).size(12),
+            text(label).size(15).font(theme::semibold()).color(p.text),
+            space().width(Length::Fill),
+            text(format!("{:.1}%", task.progress * 100.0))
+                .size(13)
+                .font(theme::semibold())
+                .color(p.accent),
         ]
-        .spacing(12),
-        progress_bar(0.0..=1.0, task.progress),
-        row![
-            text("Target").width(70).size(12),
-            text(target).width(Length::Fill).size(12),
-            text(format_speed(task.speed_bps)).size(12),
-            text(format_eta(task.eta_secs)).size(12),
-        ]
-        .spacing(12),
-    ];
+        .align_y(Alignment::Center),
+        text(format!(
+            "{}  →  {}",
+            short_text(&source, 44),
+            short_text(&target, 44)
+        ))
+        .size(11)
+        .color(p.muted),
+        progress_bar(0.0..=1.0, task.progress)
+            .girth(8)
+            .style(theme::progress(p)),
+    ]
+    .spacing(8);
+
     if matches!(
         task.state,
         TaskState::Running | TaskState::Paused | TaskState::Stopping | TaskState::Verifying
@@ -1305,6 +1486,7 @@ fn operation_panel(state: &AppState) -> Element<'_, Message> {
         } else {
             task.workers.len()
         };
+        let mut workers = column![].spacing(6);
         for index in 0..slot_count {
             let worker = task.workers.iter().find(|worker| worker.worker == index);
             let active =
@@ -1331,56 +1513,118 @@ fn operation_panel(state: &AppState) -> Element<'_, Message> {
                 }
                 None => ("Waiting for a file".to_string(), 0, 0, 0.0, 0.0),
             };
-            panel = panel.push(
+            workers = workers.push(
                 row![
-                    text(format!("Slot {}", index + 1)).width(52).size(11),
-                    text(name).width(Length::Fill).size(11),
-                    text(format!("{} / {}", format_bytes(done), format_bytes(total))).size(11),
-                    text(format_speed(worker_speed)).size(11),
-                    text(format!("{:.0}%", fraction * 100.0)).size(11),
+                    container(
+                        text(format!("{}", index + 1))
+                            .size(10)
+                            .font(theme::semibold())
+                            .color(p.accent)
+                    )
+                    .padding([2, 6])
+                    .style(theme::pill(p)),
+                    text(short_text(&name, 60))
+                        .size(11)
+                        .color(p.text)
+                        .width(Length::Fill)
+                        .wrapping(iced::widget::text::Wrapping::None),
+                    text(format!("{} / {}", format_bytes(done), format_bytes(total)))
+                        .size(11)
+                        .color(p.muted),
+                    text(format_speed(worker_speed)).size(11).color(p.muted),
+                    text(format!("{:.0}%", fraction * 100.0))
+                        .size(11)
+                        .color(p.text),
                 ]
-                .spacing(8),
+                .spacing(8)
+                .align_y(Alignment::Center),
             );
-            panel = panel.push(progress_bar(0.0..=1.0, fraction));
+            workers = workers.push(
+                progress_bar(0.0..=1.0, fraction)
+                    .girth(6)
+                    .style(theme::progress(p)),
+            );
         }
+        panel = panel.push(
+            container(workers)
+                .padding(10)
+                .width(Length::Fill)
+                .style(theme::card_alt(p)),
+        );
     }
+
+    let mut stats = row![
+        text(format!(
+            "{} / {}",
+            format_bytes(task.bytes_done),
+            format_bytes(task.bytes_total)
+        ))
+        .size(11)
+        .color(p.text),
+        text(format!(
+            "{} done / {} files",
+            task.files_done, task.totals.files
+        ))
+        .size(11)
+        .color(p.muted),
+        text(format_speed(task.speed_bps)).size(11).color(p.muted),
+        text(format_eta(task.eta_secs)).size(11).color(p.muted),
+    ]
+    .spacing(14)
+    .align_y(Alignment::Center);
+    if task.files_failed > 0 {
+        stats = stats.push(
+            text(format!("{} failed", task.files_failed))
+                .size(11)
+                .color(p.danger),
+        );
+    }
+    if task.files_skipped > 0 {
+        stats = stats.push(
+            text(format!("{} skipped", task.files_skipped))
+                .size(11)
+                .color(p.warning),
+        );
+    }
+    panel = panel.push(stats);
     panel = panel.push(
         row![
-            text(format!(
-                "{} / {}",
-                format_bytes(task.bytes_done),
-                format_bytes(task.bytes_total)
-            ))
-            .size(13),
-            text(format!(
-                "{} done / {} files",
-                task.files_done, task.totals.files
-            ))
-            .size(13),
-            text(format!("{} failed", task.files_failed)).size(13),
-            text(format!("{} skipped", task.files_skipped)).size(13),
-            text(label).size(13),
-        ]
-        .spacing(16),
-    );
-    panel = panel.push(
-        row![
-            button("Pause").on_press_maybe(control.can_pause().then_some(Message::Pause)),
-            button("Resume").on_press_maybe(control.can_resume().then_some(Message::Resume)),
-            button("Skip").on_press_maybe(control.can_skip().then_some(Message::Skip)),
-            button("Stop").on_press_maybe(control.can_stop().then_some(Message::Stop)),
+            button(text("Pause").size(12))
+                .style(theme::button_secondary(p))
+                .on_press_maybe(control.can_pause().then_some(Message::Pause)),
+            button(text("Resume").size(12))
+                .style(theme::button_secondary(p))
+                .on_press_maybe(control.can_resume().then_some(Message::Resume)),
+            button(text("Skip").size(12))
+                .style(theme::button_ghost(p))
+                .on_press_maybe(control.can_skip().then_some(Message::Skip)),
+            button(text("Stop").size(12))
+                .style(theme::button_danger(p))
+                .on_press_maybe(control.can_stop().then_some(Message::Stop)),
+            space().width(Length::Fill),
             row![
                 checkbox(state.preferences_draft.verify_after_copy)
-                    .on_toggle(|_| Message::ToggleVerify),
-                text("Verify").size(12),
+                    .on_toggle(|_| Message::ToggleVerify)
+                    .style(theme::checkbox(p)),
+                text("Verify").size(11).color(p.muted),
             ]
-            .spacing(4),
-            row![checkbox(false), text("Unattended").size(12)].spacing(4),
+            .spacing(6)
+            .align_y(Alignment::Center),
+            row![
+                checkbox(false).style(theme::checkbox(p)),
+                text("Unattended").size(11).color(p.muted),
+            ]
+            .spacing(6)
+            .align_y(Alignment::Center),
         ]
         .spacing(8)
         .align_y(Alignment::Center),
     );
-    panel.spacing(10).padding(16).into()
+    container(panel.spacing(10))
+        .padding(16)
+        .width(Length::Fill)
+        .style(theme::card(p))
+        .into()
 }
 
 fn next_conflict_policy(current: ConflictPolicy) -> ConflictPolicy {
@@ -1418,8 +1662,10 @@ fn resolve_button(
     label: &'static str,
     policy: ConflictPolicy,
     apply_to_all: bool,
+    p: theme::Palette,
 ) -> Element<'static, Message> {
-    button(label)
+    button(text(label).size(11))
+        .style(theme::button_secondary(p))
         .on_press(Message::ResolveConflict {
             policy,
             apply_to_all,
@@ -1427,87 +1673,130 @@ fn resolve_button(
         .into()
 }
 
-fn conflict_view(conflict: &ConflictView) -> Element<'_, Message> {
-    column![
-        text("Destination file already exists").size(16),
-        row![
-            text("Incoming").width(80),
-            text(conflict.incoming.path.display().to_string()).width(Length::Fill),
-            text(format_bytes(conflict.incoming.size)),
+fn conflict_view(conflict: &ConflictView, p: theme::Palette) -> Element<'_, Message> {
+    container(
+        column![
+            text("Destination file already exists")
+                .size(14)
+                .font(theme::semibold())
+                .color(p.warning),
+            row![
+                text("Incoming").width(80).size(11).color(p.muted),
+                text(conflict.incoming.path.display().to_string())
+                    .width(Length::Fill)
+                    .size(11)
+                    .color(p.text),
+                text(format_bytes(conflict.incoming.size))
+                    .size(11)
+                    .color(p.muted),
+            ]
+            .spacing(8),
+            row![
+                text("Existing").width(80).size(11).color(p.muted),
+                text(conflict.existing.path.display().to_string())
+                    .width(Length::Fill)
+                    .size(11)
+                    .color(p.text),
+                text(format_bytes(conflict.existing.size))
+                    .size(11)
+                    .color(p.muted),
+            ]
+            .spacing(8),
+            row![
+                resolve_button("Overwrite", ConflictPolicy::Overwrite, false, p),
+                resolve_button("Overwrite all", ConflictPolicy::Overwrite, true, p),
+                resolve_button("Skip", ConflictPolicy::Skip, false, p),
+                resolve_button("Skip all", ConflictPolicy::Skip, true, p),
+                resolve_button("Keep both", ConflictPolicy::KeepBoth, false, p),
+            ]
+            .spacing(6),
+            row![
+                resolve_button("Overwrite older", ConflictPolicy::OverwriteOlder, true, p),
+                resolve_button("Replace smaller", ConflictPolicy::OverwriteSmaller, true, p),
+                resolve_button(
+                    "Replace if size differs",
+                    ConflictPolicy::OverwriteDifferentSize,
+                    true,
+                    p
+                ),
+            ]
+            .spacing(6),
+            row![
+                resolve_button("Rename incoming", ConflictPolicy::RenameIncoming, true, p),
+                resolve_button("Rename target", ConflictPolicy::RenameTarget, true, p),
+                resolve_button(
+                    "Rename older target",
+                    ConflictPolicy::RenameTargetOlder,
+                    true,
+                    p
+                ),
+                resolve_button(
+                    "Rename different time",
+                    ConflictPolicy::RenameTargetDifferentTime,
+                    true,
+                    p
+                ),
+            ]
+            .spacing(6),
         ]
         .spacing(8),
-        row![
-            text("Existing").width(80),
-            text(conflict.existing.path.display().to_string()).width(Length::Fill),
-            text(format_bytes(conflict.existing.size)),
-        ]
-        .spacing(8),
-        row![
-            resolve_button("Overwrite", ConflictPolicy::Overwrite, false),
-            resolve_button("Overwrite all", ConflictPolicy::Overwrite, true),
-            resolve_button("Skip", ConflictPolicy::Skip, false),
-            resolve_button("Skip all", ConflictPolicy::Skip, true),
-            resolve_button("Keep both", ConflictPolicy::KeepBoth, false),
-        ]
-        .spacing(6),
-        row![
-            resolve_button("Overwrite older", ConflictPolicy::OverwriteOlder, true),
-            resolve_button("Replace smaller", ConflictPolicy::OverwriteSmaller, true),
-            resolve_button(
-                "Replace if size differs",
-                ConflictPolicy::OverwriteDifferentSize,
-                true
-            ),
-        ]
-        .spacing(6),
-        row![
-            resolve_button("Rename incoming", ConflictPolicy::RenameIncoming, true),
-            resolve_button("Rename target", ConflictPolicy::RenameTarget, true),
-            resolve_button(
-                "Rename older target",
-                ConflictPolicy::RenameTargetOlder,
-                true
-            ),
-            resolve_button(
-                "Rename different time",
-                ConflictPolicy::RenameTargetDifferentTime,
-                true
-            ),
-        ]
-        .spacing(6),
-    ]
-    .spacing(8)
-    .padding(12)
+    )
+    .padding(14)
+    .width(Length::Fill)
+    .style(theme::alert(p, p.danger))
     .into()
 }
 
-fn options_view(state: &AppState) -> Element<'_, Message> {
+fn options_view(state: &AppState, p: theme::Palette) -> Element<'_, Message> {
     let draft = &state.preferences_draft;
-    column![
-        text("Preferences").size(18),
-        row![
-            checkbox(draft.verify_after_copy).on_toggle(|_| Message::ToggleVerify),
-            text("Verify after copy").size(13),
+    container(
+        column![
+            text("Preferences")
+                .size(16)
+                .font(theme::semibold())
+                .color(p.text),
+            row![
+                checkbox(draft.verify_after_copy)
+                    .on_toggle(|_| Message::ToggleVerify)
+                    .style(theme::checkbox(p)),
+                text("Verify after copy").size(12).color(p.text),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center),
+            row![
+                button(text(format!("Threads: {}", draft.threads)).size(12))
+                    .style(theme::button_secondary(p))
+                    .on_press(Message::CycleThreads),
+                button(text(format!("Hash: {}", hash_label(draft.algorithm))).size(12))
+                    .style(theme::button_secondary(p))
+                    .on_press(Message::CycleHash),
+                button(text(format!("History: {}", history_label(draft.history_days))).size(12))
+                    .style(theme::button_secondary(p))
+                    .on_press(Message::CycleHistory),
+                button(
+                    text(format!(
+                        "Collision: {}",
+                        conflict_label(draft.collision_policy)
+                    ))
+                    .size(12)
+                )
+                .style(theme::button_secondary(p))
+                .on_press(Message::CycleConflict),
+            ]
+            .spacing(8),
+            button(text("Save preferences").size(12).font(theme::semibold()))
+                .style(theme::button_primary(p))
+                .on_press(Message::SavePreferences),
+            text("These defaults apply to new tasks; a running task keeps its options.")
+                .size(11)
+                .color(p.muted),
         ]
-        .spacing(6)
-        .align_y(Alignment::Center),
-        button(text(format!("Threads: {}", draft.threads))).on_press(Message::CycleThreads),
-        button(text(format!("Hash: {}", hash_label(draft.algorithm)))).on_press(Message::CycleHash),
-        button(text(format!(
-            "History: {}",
-            history_label(draft.history_days)
-        )))
-        .on_press(Message::CycleHistory),
-        button(text(format!(
-            "Collision: {}",
-            conflict_label(draft.collision_policy)
-        )))
-        .on_press(Message::CycleConflict),
-        button("Save preferences").on_press(Message::SavePreferences),
-        text("These defaults apply to new tasks; a running task keeps its options.").size(12),
-    ]
-    .spacing(12)
-    .padding(16)
+        .spacing(12),
+    )
+    .padding(20)
+    .width(Length::Fill)
+    .height(Length::Fill)
+    .style(theme::card(p))
     .into()
 }
 
@@ -1557,30 +1846,85 @@ fn history_label(days: u32) -> String {
     }
 }
 
-fn about_view() -> Element<'static, Message> {
-    let mut content = column![text("About OmniCopy").size(16)].spacing(6);
+fn about_view(p: theme::Palette) -> Element<'static, Message> {
+    let mut content = column![
+        text("About OmniCopy")
+            .size(16)
+            .font(theme::semibold())
+            .color(p.text)
+    ]
+    .spacing(8);
     for (label, value) in crate::views::about::about_lines() {
-        content =
-            content.push(row![text(label).width(90).size(12), text(value).size(12),].spacing(8));
+        content = content.push(
+            row![
+                text(label)
+                    .width(90)
+                    .size(11)
+                    .font(theme::semibold())
+                    .color(p.muted),
+                text(value).size(12).color(p.text),
+            ]
+            .spacing(8),
+        );
     }
-    container(content).padding(16).into()
+    container(content)
+        .padding(20)
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .style(theme::card(p))
+        .into()
 }
 
-fn status_view(state: &AppState) -> Element<'_, Message> {
+fn status_view(state: &AppState, p: theme::Palette) -> Element<'_, Message> {
     let Some(task) = &state.task else {
-        return container(text("No task selected")).padding(24).into();
+        return container(text("No task selected").size(12).color(p.muted))
+            .padding(24)
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .style(theme::card(p))
+            .into();
     };
-    let mut content = column![text("Status").size(16)].spacing(6);
+    let mut content = column![
+        text("Status")
+            .size(16)
+            .font(theme::semibold())
+            .color(p.text)
+    ]
+    .spacing(8);
     for (label, value) in crate::views::status_tab::status_lines(task) {
-        content =
-            content.push(row![text(label).width(120).size(12), text(value).size(12)].spacing(8));
+        content = content.push(
+            container(
+                row![
+                    text(label)
+                        .width(120)
+                        .size(11)
+                        .font(theme::semibold())
+                        .color(p.muted),
+                    text(value).size(12).color(p.text),
+                ]
+                .spacing(8),
+            )
+            .padding([8, 10])
+            .width(Length::Fill)
+            .style(theme::card_alt(p)),
+        );
     }
-    container(content).padding(16).into()
+    container(content)
+        .padding(20)
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .style(theme::card(p))
+        .into()
 }
 
-fn log_view(state: &AppState) -> Element<'_, Message> {
+fn log_view(state: &AppState, p: theme::Palette) -> Element<'_, Message> {
     let Some(task) = &state.task else {
-        return container(text("No task selected")).padding(24).into();
+        return container(text("No task selected").size(12).color(p.muted))
+            .padding(24)
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .style(theme::card(p))
+            .into();
     };
     let samples: Vec<u64> = task
         .speed_history
@@ -1588,26 +1932,32 @@ fn log_view(state: &AppState) -> Element<'_, Message> {
         .map(|speed| *speed as u64)
         .collect();
     let graph = crate::views::log_tab::log_lines(&samples, 1);
-    column![
-        text("Log").size(16),
-        text(graph.first().cloned().unwrap_or_default()).size(20),
-        text(format!(
-            "{} files · {}",
-            task.files.len(),
-            state.error.clone().unwrap_or_default()
-        ))
-        .size(12),
-    ]
-    .spacing(8)
-    .padding(16)
+    container(
+        column![
+            text("Log").size(16).font(theme::semibold()).color(p.text),
+            container(
+                text(graph.first().cloned().unwrap_or_default())
+                    .size(20)
+                    .color(p.accent)
+            )
+            .padding(12)
+            .width(Length::Fill)
+            .style(theme::card_alt(p)),
+            text(format!(
+                "{} files · {}",
+                task.files.len(),
+                state.error.clone().unwrap_or_default()
+            ))
+            .size(11)
+            .color(p.muted),
+        ]
+        .spacing(10),
+    )
+    .padding(20)
+    .width(Length::Fill)
+    .height(Length::Fill)
+    .style(theme::card(p))
     .into()
-}
-
-fn operation_label(operation: TaskKind) -> &'static str {
-    match operation {
-        TaskKind::Move => "Op: Move",
-        _ => "Op: Copy",
-    }
 }
 
 fn state_label(state: TaskState) -> &'static str {
@@ -1713,6 +2063,14 @@ mod tests {
         let _ = App::update(&mut app, Message::ToggleTheme);
         assert_eq!(app.state.mode(), theme::Mode::Dark);
         assert_eq!(app.state.preferences.ui_theme, UiTheme::Dark);
+    }
+
+    #[test]
+    fn short_text_truncates_only_long_values() {
+        assert_eq!(short_text("/tmp/a", 30), "/tmp/a");
+        let shortened = short_text(&"x".repeat(40), 10);
+        assert_eq!(shortened.chars().count(), 10);
+        assert!(shortened.ends_with('…'));
     }
 
     #[test]

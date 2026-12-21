@@ -5,6 +5,10 @@ feedback.
 
 ## Highlights
 
+- **New look**: Slate Studio layout with a Tokyo Night dark theme and an
+  adapted Tokyo Night Day light theme. The toolbar, sidebar, cards, buttons
+  and progress bars were reorganised; theme follows the system and can be
+  toggled and persisted from the top bar.
 - **Readable file list**: columns can be resized by dragging the header
   dividers (double-click a divider or use Reset columns to restore defaults).
   Long paths and hashes are truncated with an ellipsis instead of overlapping.

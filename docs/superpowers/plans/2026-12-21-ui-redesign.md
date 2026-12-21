@@ -1,6 +1,6 @@
 # Slate Studio / Tokyo Night UI Redesign Implementation Plan
 
-> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
+> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [x]`) syntax for tracking.
 
 **Goal:** Replace the default iced dark look with a modern, simple Slate Studio layout using Tokyo Night dark and adapted Tokyo Night Day light themes, plus a reorganised toolbar/sidebar/content layout.
 
@@ -37,11 +37,11 @@
 **Interfaces:**
 - Produces: `pub enum UiTheme { System, Light, Dark }` (Clone, Copy, Debug, Default=System, PartialEq, Eq, Serialize, Deserialize with `snake_case`), `Preferences.ui_theme: UiTheme` with `#[serde(default)]`.
 
-- [ ] **Step 1: Write failing tests** asserting default is `UiTheme::System` and JSON missing `ui_theme` deserializes to System, and explicit Light/Dark round-trips. Add `ui_theme: UiTheme::System` to existing `Preferences` literals in tests.
-- [ ] **Step 2: Run `cargo test -p omnicopy-core` and confirm failure** (missing enum/field).
-- [ ] **Step 3: Add enum + field + default** in `model.rs`.
-- [ ] **Step 4: Run `cargo test --workspace`; update all `Preferences { .. }` literals; confirm pass.**
-- [ ] **Step 5: Commit** `feat(core): add ui_theme preference`.
+- [x] **Step 1: Write failing tests** asserting default is `UiTheme::System` and JSON missing `ui_theme` deserializes to System, and explicit Light/Dark round-trips. Add `ui_theme: UiTheme::System` to existing `Preferences` literals in tests.
+- [x] **Step 2: Run `cargo test -p omnicopy-core` and confirm failure** (missing enum/field).
+- [x] **Step 3: Add enum + field + default** in `model.rs`.
+- [x] **Step 4: Run `cargo test --workspace`; update all `Preferences { .. }` literals; confirm pass.**
+- [x] **Step 5: Commit** `feat(core): add ui_theme preference`.
 
 ### Task 2: Theme tokens and widget styles
 
@@ -59,11 +59,11 @@
   - style helpers: `button_primary/secondary/ghost/danger/tab(palette, active)`, `card(palette)`, `card_alt(palette)`, `pill(palette)`, `progress(palette)`, `checkbox(palette)`, `scrollable(palette)`, plus `title/section/label/muted` text helpers if useful.
   - `pub fn hex(color: Color) -> u32` or contrast helper for tests only.
 
-- [ ] **Step 1: Write failing tests** checking exact light/dark hex tokens from the spec, `resolve_mode` for System+dark/light and explicit overrides, and contrast ratios (`text` on `surface` >= 7.0, `muted` on `surface` >= 4.5, semantic colours on `surface` >= 4.5).
-- [ ] **Step 2: Run `cargo test -p omnicopy-gui theme` and confirm failure.**
-- [ ] **Step 3: Implement palette, mode resolution, `iced_theme`, and widget style helpers** with rounded corners (buttons 8px, cards 12px), subtle borders, hover/pressed/disabled states.
-- [ ] **Step 4: Run tests and clippy; confirm pass.**
-- [ ] **Step 5: Commit** `feat(gui): add Slate Studio Tokyo Night theme`.
+- [x] **Step 1: Write failing tests** checking exact light/dark hex tokens from the spec, `resolve_mode` for System+dark/light and explicit overrides, and contrast ratios (`text` on `surface` >= 7.0, `muted` on `surface` >= 4.5, semantic colours on `surface` >= 4.5).
+- [x] **Step 2: Run `cargo test -p omnicopy-gui theme` and confirm failure.**
+- [x] **Step 3: Implement palette, mode resolution, `iced_theme`, and widget style helpers** with rounded corners (buttons 8px, cards 12px), subtle borders, hover/pressed/disabled states.
+- [x] **Step 4: Run tests and clippy; confirm pass.**
+- [x] **Step 5: Commit** `feat(gui): add Slate Studio Tokyo Night theme`.
 
 ### Task 3: Theme state, system mode and toggle
 
@@ -79,10 +79,10 @@
 - `App::theme(&AppState) -> Theme` uses `iced_theme(state.state.mode())`.
 - Toggle flips effective mode to explicit `UiTheme::Light`/`Dark`, updates `preferences` + draft, persists via engine.
 
-- [ ] **Step 1: Write failing tests** for default effective mode, System override by OS mode, explicit Light/Dark ignoring OS, toggling from current effective mode and persisting.
-- [ ] **Step 2: Confirm failure; implement state/messages/subscription/boot task**; update `main.rs` only if needed (boot tuple is accepted by `iced::application`).
-- [ ] **Step 3: Run workspace tests and clippy; confirm pass.**
-- [ ] **Step 4: Commit** `feat(gui): wire light/dark theme mode`.
+- [x] **Step 1: Write failing tests** for default effective mode, System override by OS mode, explicit Light/Dark ignoring OS, toggling from current effective mode and persisting.
+- [x] **Step 2: Confirm failure; implement state/messages/subscription/boot task**; update `main.rs` only if needed (boot tuple is accepted by `iced::application`).
+- [x] **Step 3: Run workspace tests and clippy; confirm pass.**
+- [x] **Step 4: Commit** `feat(gui): wire light/dark theme mode`.
 
 ### Task 4: New layout shell and operation panel
 
@@ -96,11 +96,11 @@
 - Operation panel becomes a card: source/target, overall progress + %, speed/ETA, per-worker rows + bars with speed, stats, controls; empty state when no task.
 - Conflict banner and error message styled as alert cards.
 
-- [ ] **Step 1: Add a view smoke test/assertions** that key labels exist in model state or helpers where testable; ensure existing layout tests still pass.
-- [ ] **Step 2: Rebuild top bar, sidebar, tabs, content cards** with palette styles and new hierarchy; keep every existing Message hookup.
-- [ ] **Step 3: Restyle operation panel, conflicts, error banner**.
-- [ ] **Step 4: Run workspace tests, clippy, fmt; launch smoke.**
-- [ ] **Step 5: Commit** `feat(gui): redesign layout shell`.
+- [x] **Step 1: Add a view smoke test/assertions** that key labels exist in model state or helpers where testable; ensure existing layout tests still pass.
+- [x] **Step 2: Rebuild top bar, sidebar, tabs, content cards** with palette styles and new hierarchy; keep every existing Message hookup.
+- [x] **Step 3: Restyle operation panel, conflicts, error banner**.
+- [x] **Step 4: Run workspace tests, clippy, fmt; launch smoke.**
+- [x] **Step 5: Commit** `feat(gui): redesign layout shell`.
 
 ### Task 5: File list and secondary tabs restyle
 
@@ -112,10 +112,10 @@
 - File list: card container, muted uppercase header, row hover/selection using palette tokens, verified green from palette, detail panel styled, resize handles/scrollbar/auto-scroll behaviour unchanged.
 - Options/Status/Target/Log/About: card layouts, metric rows/tiles, ghost buttons, consistent paddings/typography.
 
-- [ ] **Step 1: Update file list colours/styles** to use the palette (replace hard-coded old colors); keep column resizing, ellipsis, selection and auto-scroll tests passing.
-- [ ] **Step 2: Restyle remaining tabs** and conflict buttons.
-- [ ] **Step 3: Run full gate:** `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`, manual script, GUI smoke launch in light and dark.
-- [ ] **Step 4: Update spec status / changelog note.** Commit `feat(gui): polish views with Slate Studio styling`.
+- [x] **Step 1: Update file list colours/styles** to use the palette (replace hard-coded old colors); keep column resizing, ellipsis, selection and auto-scroll tests passing.
+- [x] **Step 2: Restyle remaining tabs** and conflict buttons.
+- [x] **Step 3: Run full gate:** `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`, manual script, GUI smoke launch in light and dark.
+- [x] **Step 4: Update spec status / changelog note.** Commit `feat(gui): polish views with Slate Studio styling`.
 
 ## Verification
 

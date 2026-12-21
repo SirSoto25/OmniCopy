@@ -1,9 +1,10 @@
 use crate::app::{AppState, ColumnWidths, FileRow, Message};
 use crate::format::format_bytes;
+use crate::theme::{self, Palette};
 use crate::virtual_list::{OVERSCAN, ROW_HEIGHT, visible_range};
 use iced::widget::text::Wrapping;
 use iced::widget::{button, checkbox, column, container, mouse_area, row, scrollable, space, text};
-use iced::{Alignment, Background, Color, Element, Length};
+use iced::{Alignment, Background, Color, Element, Font, Length};
 use omnicopy_core::model::EntryStatus;
 
 pub const FILE_LIST_SCROLL_ID: &str = "omnicopy-file-list";
@@ -14,30 +15,16 @@ const ROW_PADDING: f32 = 8.0;
 const SCROLLBAR_ALLOWANCE: f32 = 14.0;
 const MIN_PATH_WIDTH: f32 = 90.0;
 
-const VERIFIED_GREEN: Color = Color {
-    r: 0.36,
-    g: 0.86,
-    b: 0.58,
-    a: 1.0,
-};
-const ERROR_RED: Color = Color {
-    r: 0.96,
-    g: 0.42,
-    b: 0.42,
-    a: 1.0,
-};
-const INFO_BLUE: Color = Color {
-    r: 0.55,
-    g: 0.78,
-    b: 1.0,
-    a: 1.0,
-};
-
 pub fn view(state: &AppState) -> Element<'_, Message> {
-    iced::widget::responsive(move |size| file_list_view(state, size.width)).into()
+    let palette = theme::palette(state.mode());
+    iced::widget::responsive(move |size| file_list_view(state, size.width, palette)).into()
 }
 
-fn file_list_view(state: &AppState, available_width: f32) -> Element<'_, Message> {
+fn file_list_view(
+    state: &AppState,
+    available_width: f32,
+    palette: Palette,
+) -> Element<'_, Message> {
     let widths = state.column_widths;
     let fixed = widths.status + widths.source_hash + widths.target_hash + widths.size;
     let path_width = (available_width - fixed - GAPS_TOTAL - ROW_PADDING - SCROLLBAR_ALLOWANCE)
@@ -66,6 +53,7 @@ fn file_list_view(state: &AppState, available_width: f32) -> Element<'_, Message
                 widths,
                 path_width,
                 state.selected_entry == Some(file.id),
+                palette,
             ));
         }
     }
@@ -75,26 +63,31 @@ fn file_list_view(state: &AppState, available_width: f32) -> Element<'_, Message
 
     let header = container(
         row![
-            header_cell("Status", widths.status),
-            resizer(0),
-            header_cell("Path", path_width),
-            resizer(1),
-            header_cell("Source hash", widths.source_hash),
-            resizer(2),
-            header_cell("Target hash", widths.target_hash),
-            resizer(3),
-            header_cell("Size", widths.size),
+            header_cell("STATUS", widths.status, palette),
+            resizer(0, palette),
+            header_cell("PATH", path_width, palette),
+            resizer(1, palette),
+            header_cell("SOURCE HASH", widths.source_hash, palette),
+            resizer(2, palette),
+            header_cell("TARGET HASH", widths.target_hash, palette),
+            resizer(3, palette),
+            header_cell("SIZE", widths.size, palette),
         ]
         .spacing(0)
         .align_y(Alignment::Center),
     )
-    .padding(4)
+    .padding([0, 4])
     .width(Length::Fill);
 
     let controls = row![
-        checkbox(state.auto_scroll).on_toggle(|_| Message::ToggleAutoScroll),
-        text("Follow current file").size(11),
-        button("Reset columns").on_press(Message::ResetColumnWidths),
+        checkbox(state.auto_scroll)
+            .on_toggle(|_| Message::ToggleAutoScroll)
+            .style(theme::checkbox(palette)),
+        text("Follow current file").size(11).color(palette.muted),
+        space().width(Length::Fill),
+        button(text("Reset columns").size(11))
+            .style(theme::button_ghost(palette))
+            .on_press(Message::ResetColumnWidths),
     ]
     .spacing(8)
     .align_y(Alignment::Center);
@@ -108,6 +101,7 @@ fn file_list_view(state: &AppState, available_width: f32) -> Element<'_, Message
                 offset: viewport.absolute_offset().y,
                 viewport_h: viewport.bounds().height,
             })
+            .style(theme::scrollable(palette))
             .height(Length::Fill)
     ]
     .spacing(4)
@@ -117,25 +111,33 @@ fn file_list_view(state: &AppState, available_width: f32) -> Element<'_, Message
         .selected_entry
         .and_then(|id| state.task.as_ref()?.files.iter().find(|file| file.id == id))
     {
-        content = content.push(detail_panel(file));
+        content = content.push(detail_panel(file, palette));
     }
 
     content.into()
 }
 
-fn header_cell(label: &'static str, width: f32) -> Element<'static, Message> {
-    container(text(label).size(12).wrapping(Wrapping::None))
-        .width(width)
-        .clip(true)
-        .into()
+fn header_cell(label: &'static str, width: f32, palette: Palette) -> Element<'static, Message> {
+    container(
+        text(label)
+            .size(10)
+            .font(theme::semibold())
+            .color(palette.muted)
+            .wrapping(Wrapping::None),
+    )
+    .width(width)
+    .clip(true)
+    .into()
 }
 
-fn resizer(column: usize) -> Element<'static, Message> {
+fn resizer(column: usize, palette: Palette) -> Element<'static, Message> {
+    let mut line_color = palette.border;
+    line_color.a = 0.9;
     let line = container(space())
         .width(1)
-        .height(16)
-        .style(|_| container::Style {
-            background: Some(Background::Color(Color::from_rgba(0.6, 0.63, 0.7, 0.55))),
+        .height(14)
+        .style(move |_| container::Style {
+            background: Some(Background::Color(line_color)),
             ..Default::default()
         });
     let handle = container(line)
@@ -180,17 +182,17 @@ fn ellipsis(value: &str, width: f32, size: f32) -> String {
     out
 }
 
-fn status_display(status: EntryStatus) -> (&'static str, Option<Color>) {
+fn status_display(status: EntryStatus, palette: Palette) -> (&'static str, Option<Color>) {
     match status {
-        EntryStatus::Verified => ("✓ verified", Some(VERIFIED_GREEN)),
-        EntryStatus::Copied => ("ok copied", Some(INFO_BLUE)),
-        EntryStatus::Tested => ("✓ checked", Some(VERIFIED_GREEN)),
-        EntryStatus::Moved => ("→ moved", Some(INFO_BLUE)),
-        EntryStatus::Reading | EntryStatus::Writing => ("...", Some(INFO_BLUE)),
-        EntryStatus::Skipped => ("» skipped", Some(Color::from_rgb(0.7, 0.72, 0.78))),
-        EntryStatus::Error | EntryStatus::ScanError => ("! error", Some(ERROR_RED)),
-        EntryStatus::Mismatch => ("✗ mismatch", Some(ERROR_RED)),
-        EntryStatus::Partial => ("± partial", Some(Color::from_rgb(0.95, 0.75, 0.3))),
+        EntryStatus::Verified => ("✓ verified", Some(palette.success)),
+        EntryStatus::Copied => ("ok copied", Some(palette.info)),
+        EntryStatus::Tested => ("✓ checked", Some(palette.success)),
+        EntryStatus::Moved => ("→ moved", Some(palette.info)),
+        EntryStatus::Reading | EntryStatus::Writing => ("...", Some(palette.info)),
+        EntryStatus::Skipped => ("» skipped", Some(palette.muted)),
+        EntryStatus::Error | EntryStatus::ScanError => ("! error", Some(palette.danger)),
+        EntryStatus::Mismatch => ("✗ mismatch", Some(palette.danger)),
+        EntryStatus::Partial => ("± partial", Some(palette.warning)),
         EntryStatus::Deleted => ("x deleted", None),
         EntryStatus::Pending => ("-", None),
     }
@@ -201,6 +203,7 @@ fn file_row(
     widths: ColumnWidths,
     path_width: f32,
     selected: bool,
+    palette: Palette,
 ) -> Element<'_, Message> {
     let path = match &file.error {
         Some(error) => format!("{}  -  {error}", file.path.display()),
@@ -213,7 +216,7 @@ fn file_row(
     };
     let source_hash = file.source_hash.clone().unwrap_or_else(|| "-".to_string());
     let target_hash = file.target_hash.clone().unwrap_or_else(|| "-".to_string());
-    let (status_label, status_color) = status_display(file.status);
+    let (status_label, status_color) = status_display(file.status, palette);
     let verified = file.status == EntryStatus::Verified;
     let cells = row![
         cell(
@@ -236,7 +239,7 @@ fn file_row(
             ellipsis(&target_hash, widths.target_hash, 11.0),
             widths.target_hash,
             11.0,
-            verified.then_some(VERIFIED_GREEN),
+            verified.then_some(palette.success),
         ),
         gap(),
         cell(
@@ -249,11 +252,12 @@ fn file_row(
     .spacing(0)
     .align_y(Alignment::Center);
     let background = if selected {
-        Some(Background::Color(Color::from_rgba(
-            0.231, 0.510, 0.965, 0.22,
-        )))
+        Some(Background::Color(palette.selection))
     } else if verified {
-        Some(Background::Color(Color::from_rgba(0.20, 0.75, 0.45, 0.14)))
+        Some(Background::Color(Color {
+            a: 0.14,
+            ..palette.success
+        }))
     } else {
         None
     };
@@ -271,42 +275,71 @@ fn file_row(
         .into()
 }
 
-fn detail_panel(file: &FileRow) -> Element<'_, Message> {
-    let (label, color) = status_display(file.status);
-    let mut status = text(label).size(12);
+fn detail_panel(file: &FileRow, palette: Palette) -> Element<'_, Message> {
+    let (label, color) = status_display(file.status, palette);
+    let mut status = text(label).size(11).font(theme::semibold());
     if let Some(color) = color {
         status = status.color(color);
     }
     let mut content = column![
         row![
-            text("Selected").size(12),
+            text("SELECTED")
+                .size(10)
+                .font(theme::semibold())
+                .color(palette.muted),
             text(file.path.display().to_string())
-                .size(12)
-                .width(Length::Fill),
+                .size(11)
+                .color(palette.text)
+                .width(Length::Fill)
+                .wrapping(Wrapping::None),
             status,
         ]
-        .spacing(8),
+        .spacing(8)
+        .align_y(Alignment::Center),
         row![
-            text("Source hash").width(90).size(11),
-            text(file.source_hash.clone().unwrap_or_else(|| "-".to_string())).size(11),
+            text("SOURCE HASH")
+                .width(100)
+                .size(10)
+                .font(theme::semibold())
+                .color(palette.muted),
+            text(file.source_hash.clone().unwrap_or_else(|| "-".to_string()))
+                .size(11)
+                .font(Font::MONOSPACE)
+                .color(palette.text),
         ]
         .spacing(8),
         row![
-            text("Target hash").width(90).size(11),
-            text(file.target_hash.clone().unwrap_or_else(|| "-".to_string())).size(11),
+            text("TARGET HASH")
+                .width(100)
+                .size(10)
+                .font(theme::semibold())
+                .color(palette.muted),
+            text(file.target_hash.clone().unwrap_or_else(|| "-".to_string()))
+                .size(11)
+                .font(Font::MONOSPACE)
+                .color(if file.status == EntryStatus::Verified {
+                    palette.success
+                } else {
+                    palette.text
+                }),
         ]
         .spacing(8),
     ]
-    .spacing(4);
+    .spacing(5);
     if let Some(error) = &file.error {
-        content = content.push(text(error.clone()).size(11));
+        content = content.push(text(error.clone()).size(11).color(palette.danger));
     }
-    container(content).padding(8).width(Length::Fill).into()
+    container(content)
+        .padding(10)
+        .width(Length::Fill)
+        .style(theme::card_alt(palette))
+        .into()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::theme::{Mode, palette};
 
     #[test]
     fn ellipsis_keeps_short_text_and_truncates_long_text() {
@@ -318,11 +351,12 @@ mod tests {
 
     #[test]
     fn verified_status_is_visually_marked() {
-        let (label, color) = status_display(EntryStatus::Verified);
+        let dark = palette(Mode::Dark);
+        let (label, color) = status_display(EntryStatus::Verified, dark);
         assert!(label.contains("verified"));
-        assert_eq!(color, Some(VERIFIED_GREEN));
-        let (mismatch, mismatch_color) = status_display(EntryStatus::Mismatch);
+        assert_eq!(color, Some(dark.success));
+        let (mismatch, mismatch_color) = status_display(EntryStatus::Mismatch, dark);
         assert!(mismatch.contains("mismatch"));
-        assert_eq!(mismatch_color, Some(ERROR_RED));
+        assert_eq!(mismatch_color, Some(dark.danger));
     }
 }
