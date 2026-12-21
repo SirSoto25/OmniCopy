@@ -18,8 +18,10 @@ fn preferences_without_ui_theme_deserialize_to_system() {
 
 #[test]
 fn explicit_ui_theme_round_trips() {
-    let mut prefs = Preferences::default();
-    prefs.ui_theme = UiTheme::Dark;
+    let prefs = Preferences {
+        ui_theme: UiTheme::Dark,
+        ..Preferences::default()
+    };
     let parsed: Preferences =
         serde_json::from_value(serde_json::to_value(&prefs).unwrap()).unwrap();
     assert_eq!(parsed.ui_theme, UiTheme::Dark);

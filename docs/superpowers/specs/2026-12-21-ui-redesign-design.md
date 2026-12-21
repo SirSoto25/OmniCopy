@@ -48,8 +48,8 @@ Semantic tokens, defined for both modes in `crates/omnicopy-gui/src/theme.rs`:
 | `border`         | `#D3D8E6` | `#3B4261` |
 | `text`           | `#1A1B26` | `#C0CAF5` |
 | `text_muted`     | `#646B8F` | `#8F99C2` |
-| `accent`         | `#2E7DE9` | `#7AA2F7` |
-| `accent_hover`   | `#1B63C7` | `#89B4FA` |
+| `accent`         | `#2563EB` | `#7AA2F7` |
+| `accent_hover`   | `#1D4ED8` | `#89B4FA` |
 | `success`        | `#4F7A28` | `#9ECE6A` |
 | `warning`        | `#8C6C3E` | `#E0AF68` |
 | `danger`         | `#C92A4E` | `#F7768E` |
