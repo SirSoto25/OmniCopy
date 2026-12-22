@@ -1,6 +1,6 @@
 # OmniCopy
 
-Fast, verifiable file copy for Linux and Windows, written in Rust.
+Fast, verifiable file copy for Linux, Windows and macOS, written in Rust.
 
 OmniCopy is a clean-room rebuild of the workflow TeraCopy made popular: a queue
 of transfers, live speed and ETA, per-file status, hash verification, conflict
@@ -9,13 +9,27 @@ affiliated with, endorsed by, or shipped with anything from Code Sector.
 
 ## Install
 
+Download the latest stable build from
+[GitHub Releases](https://github.com/SirSoto25/OmniCopy/releases/latest).
+Rolling Windows and macOS builds from `main` are also published as prereleases
+under the tags [`windows-latest`](https://github.com/SirSoto25/OmniCopy/releases/tag/windows-latest)
+and [`macos-latest`](https://github.com/SirSoto25/OmniCopy/releases/tag/macos-latest).
+
 **Linux** — download `omnicopy-<version>-x86_64-unknown-linux-gnu.tar.gz`,
 extract it, and run `bin/omnicopy-gui`. Copy `share/applications/omnicopy.desktop`
 and the icon into `~/.local/share` to get a launcher. The CLI is `bin/omnicopy`.
 
-**Windows** — download the `.zip`, extract it anywhere, and run `omnicopy-gui.exe`.
-No installer and no admin rights are needed. SmartScreen may warn about a new
-unsigned binary; choose "More info → Run anyway".
+**Windows** — download `omnicopy-<version>-x86_64-pc-windows-msvc.zip` from
+Releases (or the `windows-latest` prerelease), extract it anywhere, and run
+`omnicopy-gui.exe`. No installer and no admin rights are needed. SmartScreen
+may warn about a new unsigned binary; choose "More info → Run anyway".
+
+**macOS** — download `omnicopy-<version>-universal-apple-darwin.tar.gz` (Apple
+Silicon + Intel universal binary), extract it, and run `bin/omnicopy-gui`. The
+binary is unsigned: on first launch Gatekeeper may block it. Open System
+Settings → Privacy & Security and choose **Open Anyway**, or remove quarantine
+with `xattr -dr com.apple.quarantine omnicopy-<version>-universal-apple-darwin`
+before launching. The CLI is `bin/omnicopy`.
 
 **From source**
 
