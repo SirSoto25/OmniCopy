@@ -18,6 +18,8 @@ jobs:
             target: x86_64-unknown-linux-gnu
           - os: windows-latest
             target: x86_64-pc-windows-msvc
+          - os: macos-latest
+            target: universal-apple-darwin
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -38,6 +40,11 @@ jobs:
         run: |
           $version = "${{ github.ref_name }}".TrimStart('v')
           ./scripts/package-windows.ps1 -Version $version
+      - name: Build macOS archive
+        if: runner.os == 'macOS'
+        run: |
+          rustup target add aarch64-apple-darwin x86_64-apple-darwin
+          ./scripts/package-macos.sh "${GITHUB_REF_NAME#v}"
       - name: Upload artifacts
         uses: actions/upload-artifact@v4
         with:

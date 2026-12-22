@@ -1,5 +1,10 @@
 # Install
 
+Stable builds are attached to the
+[GitHub Releases](https://github.com/SirSoto25/OmniCopy/releases/latest) page.
+Rolling Windows and macOS builds from `main` are published as prereleases under
+the `windows-latest` and `macos-latest` tags.
+
 ## Linux
 
 Download `omnicopy-<version>-x86_64-unknown-linux-gnu.tar.gz` from the release
@@ -31,12 +36,34 @@ headless.
 
 ## Windows
 
-Download the `.zip`, extract it anywhere and run `omnicopy-gui.exe`. No
-installer and no administrator rights are needed. The binary is unsigned, so
-SmartScreen may show a warning; choose **More info → Run anyway** only if you
-trust the release checksum.
+Download `omnicopy-<version>-x86_64-pc-windows-msvc.zip` from Releases (or the
+rolling `windows-latest` prerelease), extract it anywhere and run
+`omnicopy-gui.exe`. No installer and no administrator rights are needed. The
+binary is unsigned, so SmartScreen may show a warning; choose
+**More info → Run anyway** only if you trust the release checksum.
 
 Add the folder to `PATH` to use `omnicopy.exe` from a terminal.
+
+## macOS
+
+Download `omnicopy-<version>-universal-apple-darwin.tar.gz` (universal binary
+for Apple Silicon and Intel), extract it and run `bin/omnicopy-gui`:
+
+```bash
+tar -xzf omnicopy-0.1.3-universal-apple-darwin.tar.gz
+cd omnicopy-0.1.3-universal-apple-darwin
+./bin/omnicopy-gui
+```
+
+The binary is unsigned. If Gatekeeper blocks it, open **System Settings →
+Privacy & Security** and choose **Open Anyway**, or remove the quarantine
+attribute first:
+
+```bash
+xattr -dr com.apple.quarantine omnicopy-0.1.3-universal-apple-darwin
+```
+
+The CLI is `bin/omnicopy`. Add `bin` to `PATH` to use it from a terminal.
 
 ## Portable mode
 
@@ -61,4 +88,6 @@ cargo build --release
 ```
 
 Linux builds need `libxkbcommon-dev libwayland-dev libx11-dev libxcursor-dev
-libxrandr-dev libxi-dev libgl1-mesa-dev`.
+libxrandr-dev libxi-dev libgl1-mesa-dev`. Windows and macOS need the stable
+Rust toolchain and the platform build tools (MSVC Build Tools on Windows, Xcode
+Command Line Tools on macOS).
