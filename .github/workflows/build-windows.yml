@@ -1,0 +1,31 @@
+name: build-windows
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+      - name: Build Windows archive
+        shell: pwsh
+        run: ./scripts/package-windows.ps1
+      - name: Upload Windows archive
+        uses: actions/upload-artifact@v4
+        with:
+          name: omnicopy-windows-x86_64-pc-windows-msvc
+          path: |
+            target/dist/*.zip
+            target/dist/*.zip.sha256
+          if-no-files-found: error
