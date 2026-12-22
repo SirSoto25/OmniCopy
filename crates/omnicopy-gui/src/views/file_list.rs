@@ -143,8 +143,8 @@ fn resizer(column: usize, palette: Palette) -> Element<'static, Message> {
     let handle = container(line)
         .width(COLUMN_GAP)
         .height(20)
-        .center_x(Length::Fill)
-        .center_y(Length::Fill);
+        .align_x(Alignment::Center)
+        .align_y(Alignment::Center);
     mouse_area(handle)
         .on_press(Message::ColumnResizeStart(column))
         .on_double_click(Message::ResetColumnWidths)
