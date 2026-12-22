@@ -11,8 +11,8 @@ Download `omnicopy-<version>-x86_64-unknown-linux-gnu.tar.gz` from the release
 page and extract it:
 
 ```bash
-tar -xzf omnicopy-0.1.3-x86_64-unknown-linux-gnu.tar.gz
-cd omnicopy-0.1.3-x86_64-unknown-linux-gnu
+tar -xzf omnicopy-0.1.4-x86_64-unknown-linux-gnu.tar.gz
+cd omnicopy-0.1.4-x86_64-unknown-linux-gnu
 ./bin/omnicopy-gui
 ```
 
@@ -50,8 +50,8 @@ Download `omnicopy-<version>-universal-apple-darwin.tar.gz` (universal binary
 for Apple Silicon and Intel), extract it and run `bin/omnicopy-gui`:
 
 ```bash
-tar -xzf omnicopy-0.1.3-universal-apple-darwin.tar.gz
-cd omnicopy-0.1.3-universal-apple-darwin
+tar -xzf omnicopy-0.1.4-universal-apple-darwin.tar.gz
+cd omnicopy-0.1.4-universal-apple-darwin
 ./bin/omnicopy-gui
 ```
 
@@ -60,7 +60,7 @@ Privacy & Security** and choose **Open Anyway**, or remove the quarantine
 attribute first:
 
 ```bash
-xattr -dr com.apple.quarantine omnicopy-0.1.3-universal-apple-darwin
+xattr -dr com.apple.quarantine omnicopy-0.1.4-universal-apple-darwin
 ```
 
 The CLI is `bin/omnicopy`. Add `bin` to `PATH` to use it from a terminal.

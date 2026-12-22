@@ -1242,8 +1242,14 @@ fn path_picker(
         column![
             text(label).size(10).font(theme::semibold()).color(p.muted),
             row![
-                text(short_text(value, 30)).size(11).color(p.text),
-                space().width(Length::Fill),
+                container(
+                    text(short_text(value, 20))
+                        .size(11)
+                        .color(p.text)
+                        .wrapping(iced::widget::text::Wrapping::None),
+                )
+                .width(Length::Fill)
+                .clip(true),
                 button(text("Change").size(11))
                     .style(theme::button_ghost(p))
                     .on_press(message),
@@ -1283,7 +1289,7 @@ fn sidebar_view(state: &AppState, p: theme::Palette) -> Element<'_, Message> {
                 .color(p.text),
             path_picker("SOURCE", &source, Message::PickSource, p),
             path_picker("TARGET", &target, Message::PickTarget, p),
-            button(text(start_label).font(theme::semibold()))
+            button(text(start_label).size(13).font(theme::semibold()))
                 .style(theme::button_primary(p))
                 .on_press(Message::Start)
                 .width(Length::Fill),
